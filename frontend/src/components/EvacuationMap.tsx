@@ -1,0 +1,447 @@
+import { useEffect, useRef, useState } from 'react'
+import L from 'leaflet'
+import { Layers, RotateCcw, Map as MapIcon } from 'lucide-react'
+import type { OptimizationPlan, RegionPayload } from '@/lib/types'
+import { formatNumber } from '@/lib/utils'
+
+interface EvacuationMapProps {
+  region: RegionPayload
+  plan: OptimizationPlan
+  closedRoadIds: string[]
+  floodedRoadIds: string[]
+  selectedRouteId: string | null
+  onCycleRoadStatus: (roadId: string) => void
+  onSelectRoute: (routeId: string | null) => void
+}
+
+const TILE_URLS = {
+  dark: {
+    url: 'https://{s}.basemaps.cartocdn.com/dark_all/{z}/{x}/{y}{r}.png',
+    attr: '&copy; OpenStreetMap &copy; CARTO',
+    label: 'Dark Ops',
+  },
+  osm: {
+    url: 'https://{s}.tile.openstreetmap.org/{z}/{x}/{y}.png',
+    attr: '&copy; OpenStreetMap contributors',
+    label: 'OSM Street',
+  },
+}
+
+const VULN_COLORS = {
+  critical: '#ef4444',
+  high: '#f97316',
+  moderate: '#eab308',
+}
+
+export function EvacuationMap({
+  region,
+  plan,
+  closedRoadIds,
+  floodedRoadIds,
+  selectedRouteId,
+  onCycleRoadStatus,
+  onSelectRoute,
+}: EvacuationMapProps) {
+  const containerRef = useRef<HTMLDivElement>(null)
+  const mapRef = useRef<L.Map | null>(null)
+  const tileLayerRef = useRef<L.TileLayer | null>(null)
+  const layersRef = useRef<{
+    track: L.LayerGroup
+    hazards: L.LayerGroup
+    roads: L.LayerGroup
+    routes: L.LayerGroup
+    nodes: L.LayerGroup
+  } | null>(null)
+
+  const [baseStyle, setBaseStyle] = useState<'dark' | 'osm'>('dark')
+  const [showHazards, setShowHazards] = useState(true)
+  const [showTrack, setShowTrack] = useState(true)
+  const [showRoads, setShowRoads] = useState(true)
+  const [showRoutes, setShowRoutes] = useState(true)
+
+  // Keep latest callbacks in ref so Leaflet click handlers never go stale
+  const callbacksRef = useRef({ onCycleRoadStatus, onSelectRoute })
+  useEffect(() => {
+    callbacksRef.current = { onCycleRoadStatus, onSelectRoute }
+  }, [onCycleRoadStatus, onSelectRoute])
+
+  // Initialize Leaflet map once
+  useEffect(() => {
+    if (!containerRef.current || mapRef.current) return
+    const map = L.map(containerRef.current, {
+      center: [12.92, 74.84],
+      zoom: 11,
+      zoomControl: false,
+      preferCanvas: false,
+    })
+    L.control.zoom({ position: 'bottomright' }).addTo(map)
+
+    tileLayerRef.current = L.tileLayer(TILE_URLS.dark.url, {
+      attribution: TILE_URLS.dark.attr,
+      maxZoom: 18,
+    }).addTo(map)
+
+    layersRef.current = {
+      hazards: L.layerGroup().addTo(map),
+      track: L.layerGroup().addTo(map),
+      roads: L.layerGroup().addTo(map),
+      routes: L.layerGroup().addTo(map),
+      nodes: L.layerGroup().addTo(map),
+    }
+    mapRef.current = map
+
+    map.on('click', () => {
+      callbacksRef.current.onSelectRoute(null)
+    })
+
+    // Ensure clean layout sizing inside flex containers
+    setTimeout(() => map.invalidateSize(), 150)
+
+    return () => {
+      map.remove()
+      mapRef.current = null
+      layersRef.current = null
+    }
+  }, [])
+
+  // Swap tile layer
+  useEffect(() => {
+    const map = mapRef.current
+    if (!map) return
+    if (tileLayerRef.current) {
+      map.removeLayer(tileLayerRef.current)
+    }
+    tileLayerRef.current = L.tileLayer(TILE_URLS[baseStyle].url, {
+      attribution: TILE_URLS[baseStyle].attr,
+      maxZoom: 18,
+    }).addTo(map)
+    tileLayerRef.current.bringToBack()
+  }, [baseStyle])
+
+  // Render hazard polygons & cyclone track
+  useEffect(() => {
+    const layers = layersRef.current
+    if (!layers) return
+    layers.hazards.clearLayers()
+    layers.track.clearLayers()
+
+    if (showHazards) {
+      for (const hz of region.hazard_zones) {
+        const isCrit = hz.severity === 'critical'
+        L.polygon(hz.coords, {
+          color: isCrit ? '#ef4444' : '#f97316',
+          weight: 1.5,
+          dashArray: '5 5',
+          fillColor: isCrit ? '#ef4444' : '#f97316',
+          fillOpacity: isCrit ? 0.17 : 0.11,
+        })
+          .bindTooltip(`<strong>${hz.name}</strong><br/>Surge risk: ${hz.severity.toUpperCase()}`, {
+            className: 'cg-tooltip',
+            sticky: true,
+          })
+          .addTo(layers.hazards)
+      }
+    }
+
+    if (showTrack) {
+      const pts: [number, number][] = region.cyclone_track.map((p) => [p.lat, p.lng])
+      L.polyline(pts, {
+        color: '#a78bfa',
+        weight: 2.5,
+        dashArray: '8 6',
+        opacity: 0.8,
+      }).addTo(layers.track)
+
+      for (const pt of region.cyclone_track) {
+        const isNow = pt.label === 'Now'
+        L.circle([pt.lat, pt.lng], {
+          radius: pt.radius_km * 1000,
+          color: isNow ? '#c084fc' : '#818cf8',
+          weight: isNow ? 2 : 1,
+          fillColor: '#7c3aed',
+          fillOpacity: isNow ? 0.14 : 0.04,
+          dashArray: isNow ? undefined : '4 4',
+          interactive: false,
+        }).addTo(layers.track)
+
+        L.circleMarker([pt.lat, pt.lng], {
+          radius: isNow ? 7 : 4,
+          color: '#ffffff',
+          weight: isNow ? 2 : 1,
+          fillColor: isNow ? '#a855f7' : '#6366f1',
+          fillOpacity: 1,
+        })
+          .bindTooltip(
+            `<strong>${pt.label}</strong><br/>Wind: ${pt.wind_kmh} km/h · Core ${pt.radius_km} km`,
+            { className: 'cg-tooltip', direction: 'top' },
+          )
+          .addTo(layers.track)
+      }
+    }
+  }, [region, showHazards, showTrack])
+
+  // Render clickable road network + optimized routes + markers
+  useEffect(() => {
+    const layers = layersRef.current
+    if (!layers) return
+    layers.roads.clearLayers()
+    layers.routes.clearLayers()
+    layers.nodes.clearLayers()
+
+    const closedSet = new Set(closedRoadIds)
+    const floodedSet = new Set(floodedRoadIds)
+
+    if (showRoads) {
+      for (const road of region.roads) {
+        const isClosed = closedSet.has(road.id)
+        const isFlooded = floodedSet.has(road.id)
+
+        const color = isClosed
+          ? '#ef4444'
+          : isFlooded
+            ? '#f59e0b'
+            : baseStyle === 'dark'
+              ? '#475569'
+              : '#64748b'
+        const weight = isClosed ? 4.5 : isFlooded ? 3.5 : road.is_bridge ? 3 : 2
+        const dashArray = isClosed ? '6 6' : isFlooded ? '5 5' : undefined
+
+        // Invisible wider hit target makes clicking segments effortless
+        const hitLine = L.polyline(road.coords, {
+          color: 'transparent',
+          weight: 14,
+          opacity: 0,
+        })
+
+        const visLine = L.polyline(road.coords, {
+          color,
+          weight,
+          opacity: isClosed ? 0.95 : isFlooded ? 0.9 : 0.6,
+          dashArray,
+          interactive: false,
+        })
+
+        const statusLabel = isClosed ? 'CLOSED' : isFlooded ? 'FLOODED' : 'OPEN'
+        const badgeColor = isClosed ? '#ef4444' : isFlooded ? '#f59e0b' : '#22c55e'
+
+        hitLine
+          .bindTooltip(
+            `<div>
+              <strong>${road.name}</strong>${road.is_bridge ? ' <span style="color:#38bdf8">[Bridge]</span>' : ''}<br/>
+              <span style="color:${badgeColor};font-weight:600">${statusLabel}</span> · ${road.distance_km} km · ${road.travel_min} min<br/>
+              <span style="color:#94a3b8;font-size:10px">Click to cycle: Open → Flooded → Closed</span>
+            </div>`,
+            { className: 'cg-tooltip', sticky: true },
+          )
+          .on('click', (e) => {
+            L.DomEvent.stopPropagation(e)
+            callbacksRef.current.onCycleRoadStatus(road.id)
+          })
+
+        visLine.addTo(layers.roads)
+        hitLine.addTo(layers.roads)
+
+        if (isClosed) {
+          const mid = road.coords[Math.floor(road.coords.length / 2)]
+          L.marker(mid, {
+            interactive: false,
+            icon: L.divIcon({
+              className: '',
+              html: `<div style="width:20px;height:20px;border-radius:9999px;background:#7f1d1d;border:2px solid #ef4444;color:#fecaca;font-size:11px;font-weight:700;display:flex;align-items:center;justify-content:center;box-shadow:0 2px 8px rgba(0,0,0,0.6)">✕</div>`,
+              iconSize: [20, 20],
+              iconAnchor: [10, 10],
+            }),
+          }).addTo(layers.roads)
+        }
+      }
+    }
+
+    if (showRoutes) {
+      for (const route of plan.assignments) {
+        const isSelected = selectedRouteId === route.id
+        const dimmed = selectedRouteId !== null && !isSelected
+        const lineColor = route.uses_flooded
+          ? '#fbbf24'
+          : route.vulnerability === 'critical'
+            ? '#38bdf8'
+            : '#22d3ee'
+        const weight = isSelected ? 6 : Math.max(2.5, Math.min(5, route.evacuees / 260))
+
+        L.polyline(route.polyline, {
+          color: lineColor,
+          weight,
+          opacity: dimmed ? 0.2 : isSelected ? 1 : 0.85,
+          lineCap: 'round',
+          lineJoin: 'round',
+        })
+          .bindTooltip(
+            `<div>
+              <strong>${route.village_name} → ${route.shelter_name}</strong><br/>
+              ${formatNumber(route.evacuees)} evacuees · ${route.distance_km} km · ${route.travel_min} min
+              ${route.uses_flooded ? '<br/><span style="color:#fbbf24">⚠ Uses flooded segment</span>' : ''}
+            </div>`,
+            { className: 'cg-tooltip', sticky: true },
+          )
+          .on('click', (e) => {
+            L.DomEvent.stopPropagation(e)
+            callbacksRef.current.onSelectRoute(isSelected ? null : route.id)
+          })
+          .addTo(layers.routes)
+      }
+    }
+
+    // Shelter markers
+    const utilMap = new Map(plan.shelter_utilization.map((u) => [u.shelter_id, u]))
+    for (const s of region.shelters) {
+      const u = utilMap.get(s.id)
+      const pct = u?.utilization_pct ?? 0
+      const bg = pct >= 95 ? '#ef4444' : pct >= 75 ? '#f59e0b' : '#10b981'
+
+      const icon = L.divIcon({
+        className: '',
+        html: `<div style="position:relative;display:flex;align-items:center;justify-content:center;width:26px;height:26px;border-radius:7px;background:#0f172a;border:2px solid ${bg};box-shadow:0 3px 10px rgba(0,0,0,0.55);color:${bg};font-weight:700;font-size:12px">
+          H
+          <span style="position:absolute;top:-7px;right:-10px;background:${bg};color:#030712;font-size:9px;font-weight:700;padding:0 4px;border-radius:9999px;line-height:13px">${Math.round(pct)}%</span>
+        </div>`,
+        iconSize: [26, 26],
+        iconAnchor: [13, 13],
+      })
+
+      L.marker([s.lat, s.lng], { icon })
+        .bindPopup(
+          `<div style="min-width:190px">
+            <div style="font-weight:700;font-size:13px;margin-bottom:2px;color:#f8fafc">${s.name}</div>
+            <div style="color:#94a3b8;font-size:11px;margin-bottom:6px">${s.type} · Elev. ${s.elevation_m}m</div>
+            <div style="display:flex;justify-content:space-between;font-size:11px;margin-bottom:2px">
+              <span>Occupancy:</span>
+              <strong>${formatNumber(u?.total_occupancy ?? s.current_occupancy)} / ${formatNumber(s.capacity)} (${pct}%)</strong>
+            </div>
+            <div style="display:flex;justify-content:space-between;font-size:11px;margin-bottom:6px">
+              <span>Incoming assigned:</span>
+              <strong style="color:#38bdf8">+${formatNumber(u?.assigned_incoming ?? 0)}</strong>
+            </div>
+            <div style="display:flex;gap:4px;flex-wrap:wrap;font-size:10px">
+              ${s.has_medical ? '<span style="background:#064e3b;color:#6ee7b7;padding:1px 6px;border-radius:99px">Medical</span>' : ''}
+              ${s.has_generator ? '<span style="background:#1e3a8a;color:#93c5fd;padding:1px 6px;border-radius:99px">Power</span>' : ''}
+              ${s.has_water_plant ? '<span style="background:#164e63;color:#67e8f9;padding:1px 6px;border-radius:99px">Water</span>' : ''}
+            </div>
+          </div>`,
+        )
+        .addTo(layers.nodes)
+    }
+
+    // Village markers
+    const unservedMap = new Map(plan.unserved_villages.map((u) => [u.village_id, u]))
+    for (const v of region.villages) {
+      const col = VULN_COLORS[v.vulnerability]
+      const unserved = unservedMap.get(v.id)
+      const isCrit = v.vulnerability === 'critical' || Boolean(unserved)
+      const size = v.vulnerability === 'critical' ? 16 : 13
+
+      const icon = L.divIcon({
+        className: '',
+        html: `<div class="${isCrit ? 'cg-pulse' : ''}" style="color:${col};width:${size}px;height:${size}px;border-radius:9999px;background:${col};border:2px solid #ffffff;box-shadow:0 2px 10px rgba(0,0,0,0.65)"></div>`,
+        iconSize: [size, size],
+        iconAnchor: [size / 2, size / 2],
+      })
+
+      L.marker([v.lat, v.lng], { icon })
+        .bindPopup(
+          `<div style="min-width:190px">
+            <div style="font-weight:700;font-size:13px;color:#f8fafc">${v.name}</div>
+            <div style="color:#94a3b8;font-size:11px;margin-bottom:6px">${v.zone} · Elev. ${v.elevation_m}m · Surge ${v.surge_risk_m}m</div>
+            <div style="display:flex;justify-content:space-between;font-size:11px;margin-bottom:2px">
+              <span>Risk level:</span>
+              <strong style="color:${col};text-transform:uppercase">${v.vulnerability}</strong>
+            </div>
+            <div style="display:flex;justify-content:space-between;font-size:11px;margin-bottom:2px">
+              <span>Population / Target:</span>
+              <strong>${formatNumber(v.population)} / ${formatNumber(v.evac_target)}</strong>
+            </div>
+            ${unserved ? `<div style="margin-top:6px;padding:4px 6px;border-radius:6px;background:#7f1d1d;color:#fecaca;font-size:11px">⚠ ${formatNumber(unserved.unassigned)} unassigned — ${unserved.reason}</div>` : ''}
+            <div style="color:#94a3b8;font-size:10px;margin-top:6px">${v.notes}</div>
+          </div>`,
+        )
+        .addTo(layers.nodes)
+    }
+  }, [region, plan, closedRoadIds, floodedRoadIds, selectedRouteId, showRoads, showRoutes, baseStyle])
+
+  const resetView = () => {
+    mapRef.current?.setView([12.92, 74.84], 11, { animate: true })
+  }
+
+  return (
+    <div className="relative h-full w-full overflow-hidden rounded-xl border border-slate-800 bg-slate-950">
+      <div ref={containerRef} className="h-full w-full min-h-[460px]" />
+
+      {/* Top-left floating layer toolbar */}
+      <div className="pointer-events-auto absolute top-3 left-3 z-[400] flex flex-wrap items-center gap-1.5 rounded-lg border border-slate-700/80 bg-slate-950/90 px-2 py-1.5 shadow-xl backdrop-blur-md">
+        <Layers className="h-3.5 w-3.5 text-sky-400 mr-0.5" />
+        {[
+          { label: 'Routes', active: showRoutes, toggle: () => setShowRoutes((v) => !v) },
+          { label: 'Roads', active: showRoads, toggle: () => setShowRoads((v) => !v) },
+          { label: 'Surge', active: showHazards, toggle: () => setShowHazards((v) => !v) },
+          { label: 'Track', active: showTrack, toggle: () => setShowTrack((v) => !v) },
+        ].map((item) => (
+          <button
+            key={item.label}
+            type="button"
+            onClick={item.toggle}
+            className={`cursor-pointer rounded px-2 py-0.5 text-[10px] font-medium transition-colors ${
+              item.active
+                ? 'bg-sky-500/20 text-sky-300 border border-sky-500/40'
+                : 'bg-slate-900 text-slate-400 border border-slate-800 hover:text-slate-200'
+            }`}
+          >
+            {item.label}
+          </button>
+        ))}
+        <div className="mx-0.5 h-3.5 w-px bg-slate-700" />
+        <button
+          type="button"
+          onClick={() => setBaseStyle((s) => (s === 'dark' ? 'osm' : 'dark'))}
+          className="cursor-pointer inline-flex items-center gap-1 rounded border border-slate-700 bg-slate-900 px-2 py-0.5 text-[10px] font-medium text-slate-300 hover:text-white"
+          title="Switch map basemap"
+        >
+          <MapIcon className="h-3 w-3" />
+          {baseStyle === 'dark' ? 'OSM' : 'Dark'}
+        </button>
+        <button
+          type="button"
+          onClick={resetView}
+          className="cursor-pointer rounded border border-slate-700 bg-slate-900 p-1 text-slate-300 hover:text-white"
+          title="Recenter on Mangaluru"
+        >
+          <RotateCcw className="h-3 w-3" />
+        </button>
+      </div>
+
+      {/* Bottom-left compact legend */}
+      <div className="pointer-events-auto absolute bottom-3 left-3 z-[400] flex flex-wrap items-center gap-x-3 gap-y-1 rounded-lg border border-slate-800/90 bg-slate-950/90 px-2.5 py-1.5 text-[10px] text-slate-300 shadow-lg backdrop-blur-md">
+        <span className="inline-flex items-center gap-1">
+          <span className="h-2.5 w-2.5 rounded-full bg-red-500 border border-white/80" /> Critical Village
+        </span>
+        <span className="inline-flex items-center gap-1">
+          <span className="h-2.5 w-2.5 rounded-full bg-orange-500 border border-white/80" /> High Risk
+        </span>
+        <span className="inline-flex items-center gap-1">
+          <span className="inline-flex h-3.5 w-3.5 items-center justify-center rounded bg-slate-900 border border-emerald-500 text-[8px] font-bold text-emerald-400">H</span> Shelter
+        </span>
+        <span className="inline-flex items-center gap-1">
+          <span className="h-0.5 w-4 rounded bg-sky-400" /> Evac Route
+        </span>
+        <span className="inline-flex items-center gap-1">
+          <span className="h-0.5 w-4 border-t-2 border-dashed border-amber-400" /> Flooded
+        </span>
+        <span className="inline-flex items-center gap-1">
+          <span className="h-0.5 w-4 border-t-2 border-dashed border-red-500" /> Closed (click road)
+        </span>
+      </div>
+
+      {/* Top-right subtle tip */}
+      <div className="pointer-events-none absolute top-3 right-3 z-[400] hidden sm:block rounded-md border border-slate-800/80 bg-slate-950/85 px-2 py-1 text-[10px] text-slate-400 backdrop-blur-sm">
+        Click any road segment to simulate flooding or closure
+      </div>
+    </div>
+  )
+}

@@ -8,8 +8,10 @@ backend and is NEVER returned to or exposed in frontend code.
 from __future__ import annotations
 
 import json
+import logging
 import os
 import urllib.error
+import urllib.parse
 import urllib.request
 import uuid
 from datetime import datetime, timezone
@@ -18,7 +20,19 @@ from typing import Any
 
 from data import SHELTERS
 
+logger = logging.getLogger("cycloneguard.db")
+
 LOCAL_RUNS_FILE = Path(__file__).parent / "local_runs.json"
+
+PERSISTENT_RBAC_TABLES = [
+    "audit_logs",
+    "verified_overrides",
+    "field_reports",
+    "interstate_requests",
+    "operational_requests",
+    "pending_accounts",
+    "verified_road_status",
+]
 
 LOCAL_INVENTORY: list[dict[str, Any]] = [
     {"shelter_id": "s-kankanady", "item_key": "water_liters", "item_label": "Potable Water", "unit": "L", "stock_quantity": 14000, "required_quantity": 12000},
@@ -89,6 +103,7 @@ def get_db_status() -> dict[str, Any]:
             "disaster_events",
             "optimization_runs",
         ],
+        "persistent_rbac_tables": list(PERSISTENT_RBAC_TABLES),
     }
 
 
@@ -97,6 +112,8 @@ def _rest_request(
     path: str,
     body: Any = None,
     require_write: bool = False,
+    prefer: str | None = None,
+    timeout: float = 6.0,
 ) -> Any:
     url = _supabase_url()
     key = _service_key() if require_write else (_service_key() or _anon_key())
@@ -108,14 +125,248 @@ def _rest_request(
         "Authorization": f"Bearer {key}",
         "Content-Type": "application/json",
     }
-    if method in ("POST", "PATCH"):
+    if prefer:
+        headers["Prefer"] = prefer
+    elif method in ("POST", "PATCH"):
         headers["Prefer"] = "return=representation"
 
     data = json.dumps(body).encode("utf-8") if body is not None else None
     req = urllib.request.Request(f"{url}/rest/v1/{path}", data=data, headers=headers, method=method)
-    with urllib.request.urlopen(req, timeout=8) as resp:
+    with urllib.request.urlopen(req, timeout=timeout) as resp:
         raw = resp.read().decode("utf-8")
         return json.loads(raw) if raw else None
+
+
+def select_rows(table: str, query: str = "", require_write: bool = True) -> list[dict[str, Any]]:
+    """Fetch rows from a Supabase table. Defaults to service_role for locked-down RBAC tables."""
+    if require_write and not is_supabase_write_configured():
+        return []
+    if not require_write and not is_supabase_read_configured():
+        return []
+    suffix = f"?{query}" if query else "?select=*"
+    rows = _rest_request("GET", f"{table}{suffix}", require_write=require_write)
+    return rows if isinstance(rows, list) else []
+
+
+def upsert_rows(table: str, rows: list[dict[str, Any]], on_conflict: str) -> bool:
+    """Idempotently upsert one or more rows via PostgREST merge-duplicates."""
+    if not rows or not is_supabase_write_configured():
+        return False
+    q = urllib.parse.urlencode({"on_conflict": on_conflict})
+    try:
+        _rest_request(
+            "POST",
+            f"{table}?{q}",
+            body=rows,
+            require_write=True,
+            prefer="resolution=merge-duplicates,return=minimal",
+        )
+        return True
+    except (urllib.error.URLError, TimeoutError, RuntimeError, ValueError) as exc:
+        logger.warning("Supabase upsert failed for %s: %s", table, type(exc).__name__)
+        return False
+
+
+def persist_audit_log(entry: dict[str, Any]) -> bool:
+    if not is_supabase_write_configured():
+        return False
+    row = {
+        "id": str(entry["id"]),
+        "timestamp": entry.get("timestamp") or datetime.now(timezone.utc).isoformat(),
+        "actor_id": entry.get("actor_id"),
+        "actor_email": entry.get("actor_email"),
+        "actor_role": entry.get("actor_role"),
+        "action": str(entry.get("action") or "EVENT"),
+        "resource": entry.get("resource"),
+        "state": entry.get("state"),
+        "district": entry.get("district"),
+        "detail": {"message": entry.get("detail", "")}
+        if isinstance(entry.get("detail"), str)
+        else (entry.get("detail") or {}),
+    }
+    return upsert_rows("audit_logs", [row], on_conflict="id")
+
+
+def fetch_audit_logs(limit: int = 200) -> list[dict[str, Any]]:
+    try:
+        rows = select_rows(
+            "audit_logs",
+            f"select=*&order=timestamp.desc&limit={int(limit)}",
+            require_write=True,
+        )
+    except (urllib.error.URLError, TimeoutError, RuntimeError, ValueError) as exc:
+        logger.warning("Supabase read failed for audit_logs: %s", type(exc).__name__)
+        return []
+    out: list[dict[str, Any]] = []
+    for r in rows:
+        det = r.get("detail")
+        if isinstance(det, dict) and set(det.keys()) == {"message"}:
+            det = det["message"]
+        out.append({
+            "id": r["id"],
+            "timestamp": r.get("timestamp"),
+            "actor_id": r.get("actor_id"),
+            "actor_email": r.get("actor_email"),
+            "actor_role": r.get("actor_role"),
+            "state": r.get("state"),
+            "district": r.get("district"),
+            "action": r.get("action"),
+            "resource": r.get("resource"),
+            "detail": det,
+        })
+    return out
+
+
+def persist_field_report(rec: dict[str, Any]) -> bool:
+    if not is_supabase_write_configured():
+        return False
+    row = {
+        "id": str(rec["id"]),
+        "status": str(rec.get("status") or "pending_review"),
+        "state": rec.get("state"),
+        "district": rec.get("district"),
+        "payload": rec,
+        "created_at": rec.get("created_at") or datetime.now(timezone.utc).isoformat(),
+        "updated_at": rec.get("reviewed_at") or rec.get("created_at") or datetime.now(timezone.utc).isoformat(),
+    }
+    return upsert_rows("field_reports", [row], on_conflict="id")
+
+
+def fetch_field_reports() -> list[dict[str, Any]]:
+    try:
+        rows = select_rows("field_reports", "select=payload&order=created_at.desc", require_write=True)
+        return [r["payload"] for r in rows if isinstance(r.get("payload"), dict)]
+    except (urllib.error.URLError, TimeoutError, RuntimeError, ValueError) as exc:
+        logger.warning("Supabase read failed for field_reports: %s", type(exc).__name__)
+        return []
+
+
+def persist_interstate_request(rec: dict[str, Any]) -> bool:
+    if not is_supabase_write_configured():
+        return False
+    row = {
+        "id": str(rec["id"]),
+        "status": str(rec.get("status") or "PENDING"),
+        "origin_state": rec.get("requesting_state"),
+        "dest_state": rec.get("preferred_dest_state"),
+        "payload": rec,
+        "created_at": rec.get("created_at") or datetime.now(timezone.utc).isoformat(),
+        "updated_at": rec.get("reviewed_at") or rec.get("created_at") or datetime.now(timezone.utc).isoformat(),
+    }
+    return upsert_rows("interstate_requests", [row], on_conflict="id")
+
+
+def fetch_interstate_requests() -> list[dict[str, Any]]:
+    try:
+        rows = select_rows("interstate_requests", "select=payload&order=created_at.desc", require_write=True)
+        return [r["payload"] for r in rows if isinstance(r.get("payload"), dict)]
+    except (urllib.error.URLError, TimeoutError, RuntimeError, ValueError) as exc:
+        logger.warning("Supabase read failed for interstate_requests: %s", type(exc).__name__)
+        return []
+
+
+def persist_operational_request(rec: dict[str, Any]) -> bool:
+    if not is_supabase_write_configured():
+        return False
+    row = {
+        "id": str(rec["id"]),
+        "status": str(rec.get("status") or "PENDING"),
+        "state": rec.get("requesting_state"),
+        "district": rec.get("requesting_district"),
+        "payload": rec,
+        "created_at": rec.get("created_at") or datetime.now(timezone.utc).isoformat(),
+        "updated_at": rec.get("reviewed_at") or rec.get("created_at") or datetime.now(timezone.utc).isoformat(),
+    }
+    return upsert_rows("operational_requests", [row], on_conflict="id")
+
+
+def fetch_operational_requests() -> list[dict[str, Any]]:
+    try:
+        rows = select_rows("operational_requests", "select=payload&order=created_at.desc", require_write=True)
+        return [r["payload"] for r in rows if isinstance(r.get("payload"), dict)]
+    except (urllib.error.URLError, TimeoutError, RuntimeError, ValueError) as exc:
+        logger.warning("Supabase read failed for operational_requests: %s", type(exc).__name__)
+        return []
+
+
+def persist_pending_account(rec: dict[str, Any]) -> bool:
+    if not is_supabase_write_configured():
+        return False
+    row = {
+        "id": str(rec["id"]),
+        "email": str(rec.get("email") or "").strip().lower(),
+        "status": str(rec.get("status") or "PENDING_APPROVAL"),
+        "payload": rec,
+        "created_at": rec.get("created_at") or datetime.now(timezone.utc).isoformat(),
+        "updated_at": rec.get("reviewed_at") or rec.get("created_at") or datetime.now(timezone.utc).isoformat(),
+    }
+    return upsert_rows("pending_accounts", [row], on_conflict="id")
+
+
+def fetch_pending_accounts() -> list[dict[str, Any]]:
+    try:
+        rows = select_rows("pending_accounts", "select=payload&order=created_at.desc", require_write=True)
+        return [r["payload"] for r in rows if isinstance(r.get("payload"), dict)]
+    except (urllib.error.URLError, TimeoutError, RuntimeError, ValueError) as exc:
+        logger.warning("Supabase read failed for pending_accounts: %s", type(exc).__name__)
+        return []
+
+
+def persist_verified_road_status(rec: dict[str, Any]) -> bool:
+    if not is_supabase_write_configured():
+        return False
+    row = {
+        "road_key": str(rec["key"]),
+        "status": str(rec.get("status") or "UNKNOWN"),
+        "state": rec.get("state"),
+        "district": rec.get("district"),
+        "payload": rec,
+        "updated_at": rec.get("verified_at") or datetime.now(timezone.utc).isoformat(),
+    }
+    return upsert_rows("verified_road_status", [row], on_conflict="road_key")
+
+
+def fetch_verified_road_statuses() -> list[dict[str, Any]]:
+    try:
+        rows = select_rows("verified_road_status", "select=payload&order=updated_at.desc", require_write=True)
+        return [r["payload"] for r in rows if isinstance(r.get("payload"), dict)]
+    except (urllib.error.URLError, TimeoutError, RuntimeError, ValueError) as exc:
+        logger.warning("Supabase read failed for verified_road_status: %s", type(exc).__name__)
+        return []
+
+
+def persist_verified_override(entity_type: str, entity_id: str, payload: dict[str, Any]) -> bool:
+    if not is_supabase_write_configured():
+        return False
+    row = {
+        "entity_type": entity_type,
+        "entity_id": entity_id,
+        "payload": payload,
+        "updated_at": payload.get("timestamp") or datetime.now(timezone.utc).isoformat(),
+    }
+    return upsert_rows("verified_overrides", [row], on_conflict="entity_type,entity_id")
+
+
+def fetch_verified_overrides() -> list[dict[str, Any]]:
+    try:
+        return select_rows(
+            "verified_overrides",
+            "select=entity_type,entity_id,payload,updated_at",
+            require_write=True,
+        )
+    except (urllib.error.URLError, TimeoutError, RuntimeError, ValueError) as exc:
+        logger.warning("Supabase read failed for verified_overrides: %s", type(exc).__name__)
+        return []
+
+
+def upsert_optimization_run(run_payload: dict[str, Any], deterministic_id: str | None = None) -> bool:
+    """Idempotently upsert an optimization_runs record (used by migration script)."""
+    if not is_supabase_write_configured():
+        return False
+    row = dict(run_payload)
+    if deterministic_id:
+        row["id"] = deterministic_id
+    return upsert_rows("optimization_runs", [row], on_conflict="id")
 
 
 def _load_local_runs() -> list[dict[str, Any]]:

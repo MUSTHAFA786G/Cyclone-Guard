@@ -25,6 +25,7 @@ from typing import Any
 from alert_engine import generate_system_alerts
 from census_population_service import get_census_status, get_district_census_baseline
 from cyclone_service import get_cyclone_status
+from db import fetch_verified_overrides, is_supabase_write_configured, persist_verified_override
 from ingestion_service import get_ingestion_registry
 from inventory_engine import calculate_shelter_inventory_balance, compute_bed_status
 from optimizer import solve_allocation
@@ -260,7 +261,8 @@ def apply_admin_override(
             rec["reason"] = norm_reason
             rec["timestamp"] = now_iso
             rec["previous_value"] = prev_val
-            return {
+            rec_copy = dict(rec)
+            result = {
                 "entity_type": entity_type,
                 "entity_id": entity_id,
                 "field": field,
@@ -270,8 +272,8 @@ def apply_admin_override(
                 "reason": norm_reason,
                 "timestamp": now_iso,
             }
-
-        if entity_type == "shelter":
+            persist_args = ("villages", entity_id, rec_copy)
+        elif entity_type == "shelter":
             if field not in ("capacity", "verified_occupancy", "operational_status"):
                 raise ValueError("Allowed shelter override fields: capacity, verified_occupancy, operational_status.")
             prev_val = None
@@ -291,7 +293,8 @@ def apply_admin_override(
             rec["reason"] = norm_reason
             rec["timestamp"] = now_iso
             rec.setdefault("previous_values", {})[field] = prev_val
-            return {
+            rec_copy = dict(rec)
+            result = {
                 "entity_type": entity_type,
                 "entity_id": entity_id,
                 "field": field,
@@ -301,15 +304,15 @@ def apply_admin_override(
                 "reason": norm_reason,
                 "timestamp": now_iso,
             }
-
-        if entity_type == "inventory":
+            persist_args = ("shelters", entity_id, rec_copy)
+        elif entity_type == "inventory":
             if field not in ("food_meals", "water_liters", "medical_kits"):
                 raise ValueError("Allowed inventory items: food_meals, water_liters, medical_kits.")
             key = (entity_id, field)
             prev_rec = _VERIFIED_OVERRIDES["inventory"].get(key)
             prev_val = prev_rec.get("available") if prev_rec else None
             clean_val = max(0, min(2000000, int(value)))
-            _VERIFIED_OVERRIDES["inventory"][key] = {
+            rec_copy = {
                 "available": clean_val,
                 "administrator": administrator,
                 "reason": norm_reason,
@@ -317,7 +320,8 @@ def apply_admin_override(
                 "previous_value": prev_val,
                 "source_category": "VERIFIED_ADMIN",
             }
-            return {
+            _VERIFIED_OVERRIDES["inventory"][key] = rec_copy
+            result = {
                 "entity_type": entity_type,
                 "entity_id": entity_id,
                 "field": field,
@@ -327,8 +331,40 @@ def apply_admin_override(
                 "reason": norm_reason,
                 "timestamp": now_iso,
             }
+            persist_args = ("inventory", f"{entity_id}::{field}", dict(rec_copy))
+        else:
+            raise ValueError("entity_type must be 'village', 'shelter', or 'inventory'.")
 
-        raise ValueError("entity_type must be 'village', 'shelter', or 'inventory'.")
+    persist_verified_override(*persist_args)
+    return result
+
+
+def hydrate_overrides_from_supabase() -> int:
+    """Hydrate verified admin overrides from Supabase when service_role is configured."""
+    if not is_supabase_write_configured():
+        return 0
+    rows = fetch_verified_overrides()
+    if not rows:
+        return 0
+    count = 0
+    with _SYNC_LOCK:
+        for r in rows:
+            etype = str(r.get("entity_type") or "")
+            eid = str(r.get("entity_id") or "")
+            payload = r.get("payload")
+            if not eid or not isinstance(payload, dict):
+                continue
+            if etype == "villages":
+                _VERIFIED_OVERRIDES["villages"][eid] = payload
+                count += 1
+            elif etype == "shelters":
+                _VERIFIED_OVERRIDES["shelters"][eid] = payload
+                count += 1
+            elif etype == "inventory" and "::" in eid:
+                sid, item_key = eid.split("::", 1)
+                _VERIFIED_OVERRIDES["inventory"][(sid, item_key)] = payload
+                count += 1
+    return count
 
 
 def clear_verified_overrides() -> None:

@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import os
+from contextlib import asynccontextmanager
 from typing import Literal
 
 from dotenv import load_dotenv
@@ -26,6 +27,7 @@ from auth_service import (
     get_current_user,
     get_event_pulse_meta,
     get_verified_road_overrides,
+    hydrate_persistent_state_from_supabase,
     is_ceo_configured,
     list_audit_logs_for_actor,
     list_demo_accounts,
@@ -59,7 +61,13 @@ from cyclone_service import STATE_TO_DEMO_SCENARIO, get_cyclone_status, list_dem
 from decision_support import generate_decision_support_plan, run_three_way_benchmark
 from imd_api import imd_client
 from ingestion_service import get_ingestion_registry
-from sync_service import apply_admin_override, get_latest_sync_snapshot, get_verified_overrides_snapshot, run_synchronized_plan
+from sync_service import (
+    apply_admin_override,
+    get_latest_sync_snapshot,
+    get_verified_overrides_snapshot,
+    hydrate_overrides_from_supabase,
+    run_synchronized_plan,
+)
 from inventory_engine import compute_bed_status
 from census_population_service import get_census_status, import_census_csv, list_census_records
 from national_dataset_service import get_national_map_overview, get_national_overview, query_national_collection
@@ -77,10 +85,21 @@ from auth_service import _norm_dist
 
 load_dotenv()
 
+@asynccontextmanager
+async def _lifespan(_app: FastAPI):
+    try:
+        hydrate_persistent_state_from_supabase()
+        hydrate_overrides_from_supabase()
+    except Exception:
+        pass
+    yield
+
+
 app = FastAPI(
     title="CycloneGuard API",
     version="0.1.0",
     description="Multi-state evacuation routing, relief supply calculation, and Qiskit QAOA demo for India.",
+    lifespan=_lifespan,
 )
 
 allowed_origins = [

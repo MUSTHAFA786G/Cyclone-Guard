@@ -32,6 +32,22 @@ from typing import Any
 
 from fastapi import Header, HTTPException
 
+from db import (
+    fetch_audit_logs,
+    fetch_field_reports,
+    fetch_interstate_requests,
+    fetch_operational_requests,
+    fetch_pending_accounts,
+    fetch_verified_road_statuses,
+    is_supabase_write_configured,
+    persist_audit_log,
+    persist_field_report,
+    persist_interstate_request,
+    persist_operational_request,
+    persist_pending_account,
+    persist_verified_road_status,
+)
+
 VALID_ROLES = ("SUPER_ADMIN", "STATE_AUTHORITY", "DISTRICT_AUTHORITY", "FIELD_OFFICER")
 ROLE_LEVEL = {
     "FIELD_OFFICER": 1,
@@ -543,7 +559,9 @@ def register_pending_account(
             "created_at": datetime.now(timezone.utc).isoformat(),
         }
         _PENDING_ACCOUNTS[acc_id] = rec
+        rec_copy = dict(rec)
 
+    persist_pending_account(rec_copy)
     record_audit_event(
         None,
         "REGISTER_PENDING",
@@ -649,7 +667,9 @@ def review_pending_account(
             result = {**sanitize_user(pending), "created_user": sanitize_user(new_user)}
         else:
             raise HTTPException(status_code=400, detail="Decision must be 'approve' or 'reject'.")
+        pending_copy = dict(pending)
 
+    persist_pending_account(pending_copy)
     record_audit_event(
         actor,
         f"ACCOUNT_{decision.upper()}",
@@ -733,6 +753,7 @@ def record_audit_event(
             AUDIT_FILE.write_text(json.dumps(logs[:200], indent=2), encoding="utf-8")
         except Exception:
             pass
+    persist_audit_log(entry)
     return entry
 
 
@@ -1244,6 +1265,8 @@ def create_interstate_request(
     }
     with _LOCK:
         _INTERSTATE_REQUESTS.insert(0, record)
+        rec_copy = dict(record)
+    persist_interstate_request(rec_copy)
     record_audit_event(
         actor,
         "INTERSTATE_REQUEST_CREATE",
@@ -1354,7 +1377,9 @@ def review_interstate_request(
             rec["approved_destinations"] = approved
         else:
             rec["approved_destinations"] = []
+        rec_copy = dict(rec)
 
+    persist_interstate_request(rec_copy)
     record_audit_event(
         actor,
         f"INTERSTATE_REQUEST_{dec}",
@@ -1447,6 +1472,8 @@ def submit_field_report(
     }
     with _LOCK:
         _FIELD_REPORTS.insert(0, report)
+        report_copy = dict(report)
+    persist_field_report(report_copy)
     record_audit_event(
         actor,
         "FIELD_REPORT_SUBMIT",
@@ -1494,6 +1521,8 @@ def set_verified_road_status(
     }
     with _LOCK:
         _VERIFIED_ROAD_STATUS[key] = rec
+        rec_copy = dict(rec)
+    persist_verified_road_status(rec_copy)
     bump_event_version(f"Verified road status ({rec['status']}): {rec['road_name']}, {rec['state']}")
     return rec
 
@@ -1539,6 +1568,7 @@ def review_field_report(
         report["reviewed_at"] = datetime.now(timezone.utc).isoformat()
         snapshot_copy = dict(report)
 
+    persist_field_report(snapshot_copy)
     if dec == "approved" and snapshot_copy.get("report_type") == "road_status" and snapshot_copy.get("road_name"):
         set_verified_road_status(
             state=snapshot_copy["state"],
@@ -1624,6 +1654,8 @@ def create_operational_request(
     }
     with _LOCK:
         _OPERATIONAL_REQUESTS.insert(0, rec)
+        rec_copy = dict(rec)
+    persist_operational_request(rec_copy)
     record_audit_event(
         actor,
         "OPERATIONAL_REQUEST_CREATE",
@@ -1686,6 +1718,7 @@ def review_operational_request(
         rec["requester_notified"] = True
         rec_copy = dict(rec)
 
+    persist_operational_request(rec_copy)
     if dec == "APPROVED" and rec_copy["request_type"] == "ROAD_CLOSURE_ALERT":
         set_verified_road_status(
             state=rec_copy["requesting_state"],
@@ -2040,6 +2073,100 @@ def _seed_demo_workflows() -> None:
                     "created_at": now,
                 },
             ])
+
+
+def hydrate_persistent_state_from_supabase() -> dict[str, int]:
+    """Load persistent RBAC/audit/workflow records from Supabase when service_role is configured.
+
+    Merges by ID so existing DB records survive restarts and never overwrite CEO/env credentials.
+    """
+    if not is_supabase_write_configured():
+        return {}
+
+    fr = fetch_field_reports()
+    isx = fetch_interstate_requests()
+    opr = fetch_operational_requests()
+    pend = fetch_pending_accounts()
+    roads = fetch_verified_road_statuses()
+    audits = fetch_audit_logs(limit=200)
+
+    with _LOCK:
+        if fr:
+            by_id = {r["id"]: r for r in _FIELD_REPORTS}
+            for r in fr:
+                if r.get("id"):
+                    by_id[r["id"]] = r
+            _FIELD_REPORTS[:] = sorted(by_id.values(), key=lambda x: x.get("created_at", ""), reverse=True)
+        if isx:
+            by_id = {r["id"]: r for r in _INTERSTATE_REQUESTS}
+            for r in isx:
+                if r.get("id"):
+                    by_id[r["id"]] = r
+            _INTERSTATE_REQUESTS[:] = sorted(by_id.values(), key=lambda x: x.get("created_at", ""), reverse=True)
+        if opr:
+            by_id = {r["id"]: r for r in _OPERATIONAL_REQUESTS}
+            for r in opr:
+                if r.get("id"):
+                    by_id[r["id"]] = r
+            _OPERATIONAL_REQUESTS[:] = sorted(by_id.values(), key=lambda x: x.get("created_at", ""), reverse=True)
+        if pend:
+            for p in pend:
+                pid = p.get("id")
+                if not pid:
+                    continue
+                _PENDING_ACCOUNTS[pid] = p
+                # Rehydrate approved accounts into _USERS without overwriting CEO or demo users.
+                if p.get("status") == "APPROVED" and p.get("assigned_role") in (
+                    "STATE_AUTHORITY",
+                    "DISTRICT_AUTHORITY",
+                    "FIELD_OFFICER",
+                ):
+                    email_low = str(p.get("email", "")).strip().lower()
+                    exists = any(str(u.get("email", "")).strip().lower() == email_low for u in _USERS.values())
+                    if not exists and p.get("password_hash"):
+                        role = p["assigned_role"]
+                        st = p.get("state") or "Karnataka"
+                        dist = p.get("district") if role in ("DISTRICT_AUTHORITY", "FIELD_OFFICER") else None
+                        uid = f"u-{pid}"
+                        _USERS[uid] = {
+                            "id": uid,
+                            "username": p.get("username") or email_low.split("@")[0],
+                            "email": email_low,
+                            "name": p.get("full_name") or email_low,
+                            "role": role,
+                            "state": st,
+                            "district": dist,
+                            "shelter_ids": [],
+                            "default_scenario": _STATE_DEFAULT_SCENARIO.get(st, "karavali_demo"),
+                            "jurisdiction_label": f"{dist}, {st}" if dist else f"{st} (All Districts)",
+                            "is_demo_account": False,
+                            "password_hash": p["password_hash"],
+                            "created_at": p.get("created_at") or datetime.now(timezone.utc).isoformat(),
+                        }
+        if roads:
+            for r in roads:
+                if r.get("key"):
+                    _VERIFIED_ROAD_STATUS[r["key"]] = r
+        if audits:
+            local = _load_audit_logs_unlocked()
+            by_id = {e["id"]: e for e in local if e.get("id")}
+            for e in audits:
+                if e.get("id"):
+                    by_id[e["id"]] = e
+            merged = sorted(by_id.values(), key=lambda x: x.get("timestamp") or "", reverse=True)[:200]
+            try:
+                AUDIT_FILE.write_text(json.dumps(merged, indent=2), encoding="utf-8")
+            except Exception:
+                pass
+
+    return {
+        "field_reports": len(fr),
+        "interstate_requests": len(isx),
+        "operational_requests": len(opr),
+        "pending_accounts": len(pend),
+        "verified_road_status": len(roads),
+        "audit_logs": len(audits),
+    }
 
 
 _seed_demo_workflows()

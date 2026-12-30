@@ -294,36 +294,55 @@ export function EvacuationMap({
       }
     }
 
-    // Shelter markers
+    // Shelter markers (distinct square shield badge with live % occupancy)
     const utilMap = new Map(plan.shelter_utilization.map((u) => [u.shelter_id, u]))
     for (const s of region.shelters) {
       const u = utilMap.get(s.id)
       const pct = u?.utilization_pct ?? 0
+      const totalCap = u?.capacity ?? s.capacity
+      const occupied = u?.total_occupancy ?? s.current_occupancy
+      const remaining = u?.available_remaining ?? Math.max(0, totalCap - occupied)
+      const assignedVillages = u?.sources ?? []
       const bg = pct >= 95 ? '#ef4444' : pct >= 75 ? '#f59e0b' : '#10b981'
 
       const icon = L.divIcon({
         className: '',
-        html: `<div style="position:relative;display:flex;align-items:center;justify-content:center;width:26px;height:26px;border-radius:7px;background:#0f172a;border:2px solid ${bg};box-shadow:0 3px 10px rgba(0,0,0,0.55);color:${bg};font-weight:700;font-size:12px">
-          H
-          <span style="position:absolute;top:-7px;right:-10px;background:${bg};color:#030712;font-size:9px;font-weight:700;padding:0 4px;border-radius:9999px;line-height:13px">${Math.round(pct)}%</span>
+        html: `<div style="position:relative;display:flex;align-items:center;justify-content:center;width:28px;height:28px;border-radius:7px;background:#0f172a;border:2px solid ${bg};box-shadow:0 3px 10px rgba(0,0,0,0.6);color:${bg};font-weight:700;font-size:12px">
+          S
+          <span style="position:absolute;top:-7px;right:-11px;background:${bg};color:#030712;font-size:9px;font-weight:700;padding:0 4px;border-radius:9999px;line-height:13px">${Math.round(pct)}%</span>
         </div>`,
-        iconSize: [26, 26],
-        iconAnchor: [13, 13],
+        iconSize: [28, 28],
+        iconAnchor: [14, 14],
       })
+
+      const villagesHtml =
+        assignedVillages.length > 0
+          ? assignedVillages
+              .map(
+                (src) =>
+                  `<div style="display:flex;justify-content:space-between;font-size:10px;padding:2px 0;border-bottom:1px solid #1e293b">
+                    <span style="color:#e2e8f0">${src.village_name}</span>
+                    <strong style="color:#38bdf8">+${formatNumber(src.count)}</strong>
+                  </div>`,
+              )
+              .join('')
+          : '<div style="font-size:10px;color:#64748b;font-style:italic">No incoming villages assigned</div>'
 
       L.marker([s.lat, s.lng], { icon })
         .bindPopup(
-          `<div style="min-width:190px">
+          `<div style="min-width:220px">
             <div style="font-weight:700;font-size:13px;margin-bottom:2px;color:#f8fafc">${s.name}</div>
-            <div style="color:#94a3b8;font-size:11px;margin-bottom:6px">${s.type} · Elev. ${s.elevation_m}m</div>
-            <div style="display:flex;justify-content:space-between;font-size:11px;margin-bottom:2px">
-              <span>Occupancy:</span>
-              <strong>${formatNumber(u?.total_occupancy ?? s.current_occupancy)} / ${formatNumber(s.capacity)} (${pct}%)</strong>
+            <div style="color:#94a3b8;font-size:10px;margin-bottom:8px">${s.type} · Elev. ${s.elevation_m}m · Demo Data</div>
+            <div style="display:grid;grid-template-columns:1fr auto;gap:2px 8px;font-size:11px;margin-bottom:8px">
+              <span style="color:#94a3b8">Total capacity:</span>
+              <strong style="text-align:right;color:#f8fafc">${formatNumber(totalCap)} beds</strong>
+              <span style="color:#94a3b8">Occupied capacity:</span>
+              <strong style="text-align:right;color:${bg}">${formatNumber(occupied)} (${pct}%)</strong>
+              <span style="color:#94a3b8">Remaining capacity:</span>
+              <strong style="text-align:right;color:#6ee7b7">${formatNumber(remaining)} beds</strong>
             </div>
-            <div style="display:flex;justify-content:space-between;font-size:11px;margin-bottom:6px">
-              <span>Incoming assigned:</span>
-              <strong style="color:#38bdf8">+${formatNumber(u?.assigned_incoming ?? 0)}</strong>
-            </div>
+            <div style="font-size:10px;font-weight:600;text-transform:uppercase;letter-spacing:0.04em;color:#94a3b8;margin-bottom:3px">Assigned Villages (${assignedVillages.length})</div>
+            <div style="margin-bottom:7px">${villagesHtml}</div>
             <div style="display:flex;gap:4px;flex-wrap:wrap;font-size:10px">
               ${s.has_medical ? '<span style="background:#064e3b;color:#6ee7b7;padding:1px 6px;border-radius:99px">Medical</span>' : ''}
               ${s.has_generator ? '<span style="background:#1e3a8a;color:#93c5fd;padding:1px 6px;border-radius:99px">Power</span>' : ''}
@@ -334,13 +353,58 @@ export function EvacuationMap({
         .addTo(layers.nodes)
     }
 
-    // Village markers
+    // Village markers (distinct risk-colored circles with pulse for critical/unserved)
     const unservedMap = new Map(plan.unserved_villages.map((u) => [u.village_id, u]))
+    const assignmentsByVillage = new Map<string, typeof plan.assignments>()
+    for (const a of plan.assignments) {
+      const list = assignmentsByVillage.get(a.village_id) ?? []
+      list.push(a)
+      assignmentsByVillage.set(a.village_id, list)
+    }
+
     for (const v of region.villages) {
       const col = VULN_COLORS[v.vulnerability]
       const unserved = unservedMap.get(v.id)
+      const vRoutes = assignmentsByVillage.get(v.id) ?? []
+      const assignedTotal = vRoutes.reduce((acc, r) => acc + r.evacuees, 0)
+      const usesFlooded = vRoutes.some((r) => r.uses_flooded)
+      const vulnerablePop = Math.round(v.population * v.vulnerable_share)
       const isCrit = v.vulnerability === 'critical' || Boolean(unserved)
-      const size = v.vulnerability === 'critical' ? 16 : 13
+      const size = v.vulnerability === 'critical' ? 17 : 14
+
+      let statusLabel = 'Evacuation Assigned'
+      let statusBg = '#064e3b'
+      let statusFg = '#6ee7b7'
+      if (vRoutes.length === 0 && unserved) {
+        statusLabel = 'Isolated / Blocked'
+        statusBg = '#7f1d1d'
+        statusFg = '#fecaca'
+      } else if (unserved) {
+        statusLabel = `Partial (${formatNumber(unserved.unassigned)} unserved)`
+        statusBg = '#7c2d12'
+        statusFg = '#fed7aa'
+      } else if (usesFlooded) {
+        statusLabel = 'Detour via Flooded Road'
+        statusBg = '#78350f'
+        statusFg = '#fde68a'
+      } else if (vRoutes.length === 0) {
+        statusLabel = 'Registry Only (Demo)'
+        statusBg = '#1e293b'
+        statusFg = '#cbd5e1'
+      }
+
+      const shelterListHtml =
+        vRoutes.length > 0
+          ? vRoutes
+              .map(
+                (r) =>
+                  `<div style="display:flex;justify-content:space-between;font-size:10px;padding:2px 0;border-bottom:1px solid #1e293b">
+                    <span style="color:#e2e8f0">${r.shelter_name}</span>
+                    <strong style="color:#38bdf8">${formatNumber(r.evacuees)} (${r.travel_min}m)</strong>
+                  </div>`,
+              )
+              .join('')
+          : '<div style="font-size:10px;color:#fca5a5;font-style:italic">No open route assigned</div>'
 
       const icon = L.divIcon({
         className: '',
@@ -351,19 +415,26 @@ export function EvacuationMap({
 
       L.marker([v.lat, v.lng], { icon })
         .bindPopup(
-          `<div style="min-width:190px">
-            <div style="font-weight:700;font-size:13px;color:#f8fafc">${v.name}</div>
-            <div style="color:#94a3b8;font-size:11px;margin-bottom:6px">${v.zone} · Elev. ${v.elevation_m}m · Surge ${v.surge_risk_m}m</div>
-            <div style="display:flex;justify-content:space-between;font-size:11px;margin-bottom:2px">
-              <span>Risk level:</span>
-              <strong style="color:${col};text-transform:uppercase">${v.vulnerability}</strong>
+          `<div style="min-width:225px">
+            <div style="display:flex;justify-content:space-between;align-items:center;gap:6px;margin-bottom:2px">
+              <div style="font-weight:700;font-size:13px;color:#f8fafc">${v.name}</div>
+              <span style="background:${statusBg};color:${statusFg};font-size:9px;font-weight:700;padding:1px 6px;border-radius:99px;white-space:nowrap">${statusLabel}</span>
             </div>
-            <div style="display:flex;justify-content:space-between;font-size:11px;margin-bottom:2px">
-              <span>Population / Target:</span>
-              <strong>${formatNumber(v.population)} / ${formatNumber(v.evac_target)}</strong>
+            <div style="color:#94a3b8;font-size:10px;margin-bottom:8px">${v.zone} · Elev. ${v.elevation_m}m · Surge ${v.surge_risk_m}m · Demo</div>
+            <div style="display:grid;grid-template-columns:1fr auto;gap:2px 8px;font-size:11px;margin-bottom:8px">
+              <span style="color:#94a3b8">Population:</span>
+              <strong style="text-align:right;color:#f8fafc">${formatNumber(v.population)}</strong>
+              <span style="color:#94a3b8">Vulnerable pop.:</span>
+              <strong style="text-align:right;color:#fcd34d">${formatNumber(vulnerablePop)} (${Math.round(v.vulnerable_share * 100)}%)</strong>
+              <span style="color:#94a3b8">Risk level:</span>
+              <strong style="text-align:right;color:${col};text-transform:uppercase">${v.vulnerability}</strong>
+              <span style="color:#94a3b8">Assigned / Target:</span>
+              <strong style="text-align:right;color:#38bdf8">${formatNumber(assignedTotal)} / ${formatNumber(v.evac_target)}</strong>
             </div>
-            ${unserved ? `<div style="margin-top:6px;padding:4px 6px;border-radius:6px;background:#7f1d1d;color:#fecaca;font-size:11px">⚠ ${formatNumber(unserved.unassigned)} unassigned — ${unserved.reason}</div>` : ''}
-            <div style="color:#94a3b8;font-size:10px;margin-top:6px">${v.notes}</div>
+            <div style="font-size:10px;font-weight:600;text-transform:uppercase;letter-spacing:0.04em;color:#94a3b8;margin-bottom:3px">Assigned Shelter(s)</div>
+            <div style="margin-bottom:6px">${shelterListHtml}</div>
+            ${unserved ? `<div style="margin-top:4px;padding:4px 6px;border-radius:6px;background:#7f1d1d;color:#fecaca;font-size:10px">⚠ ${formatNumber(unserved.unassigned)} unassigned — ${unserved.reason}</div>` : ''}
+            <div style="color:#94a3b8;font-size:10px;margin-top:5px">${v.notes}</div>
           </div>`,
         )
         .addTo(layers.nodes)
@@ -388,8 +459,8 @@ export function EvacuationMap({
         {[
           { label: 'Routes', active: showRoutes, toggle: () => setShowRoutes((v) => !v) },
           { label: 'Roads', active: showRoads, toggle: () => setShowRoads((v) => !v) },
-          { label: 'Surge', active: showHazards, toggle: () => setShowHazards((v) => !v) },
-          { label: 'Track', active: showTrack, toggle: () => setShowTrack((v) => !v) },
+          { label: 'Risk Zones', active: showHazards, toggle: () => setShowHazards((v) => !v) },
+          { label: 'Cyclone Area', active: showTrack, toggle: () => setShowTrack((v) => !v) },
         ].map((item) => (
           <button
             key={item.label}
@@ -433,7 +504,10 @@ export function EvacuationMap({
           <span className="h-2.5 w-2.5 rounded-full bg-orange-500 border border-white/80" /> High Risk
         </span>
         <span className="inline-flex items-center gap-1">
-          <span className="inline-flex h-3.5 w-3.5 items-center justify-center rounded bg-slate-900 border border-emerald-500 text-[8px] font-bold text-emerald-400">H</span> Shelter
+          <span className="inline-flex h-3.5 w-3.5 items-center justify-center rounded bg-slate-900 border border-emerald-500 text-[8px] font-bold text-emerald-400">S</span> Shelter
+        </span>
+        <span className="inline-flex items-center gap-1">
+          <span className="h-2.5 w-2.5 rounded-sm bg-purple-500/40 border border-purple-400" /> Cyclone Zone
         </span>
         <span className="inline-flex items-center gap-1">
           <span className="h-0.5 w-4 rounded bg-sky-400" /> Evac Route
@@ -442,14 +516,19 @@ export function EvacuationMap({
           <span className="h-0.5 w-4 border-t-2 border-dashed border-amber-400" /> Flooded
         </span>
         <span className="inline-flex items-center gap-1">
-          <span className="h-0.5 w-4 border-t-2 border-dashed border-red-500" /> Closed (click road)
+          <span className="h-0.5 w-4 border-t-2 border-dashed border-red-500" /> Closed
         </span>
       </div>
 
-      {/* Top-right subtle tip */}
+      {/* Top-right demo-data notice */}
       {!compact && (
-        <div className="pointer-events-none absolute top-3 right-3 z-[400] hidden sm:block rounded-md border border-slate-800/80 bg-slate-950/85 px-2 py-1 text-[10px] text-slate-400 backdrop-blur-sm">
-          Click any road segment to simulate flooding or closure
+        <div className="pointer-events-none absolute top-3 right-3 z-[400] hidden sm:flex flex-col items-end gap-1">
+          <div className="rounded-md border border-amber-500/35 bg-slate-950/90 px-2 py-0.5 text-[10px] font-medium text-amber-300 backdrop-blur-sm">
+            Demo Region: Mangaluru · Simulated Data Only
+          </div>
+          <div className="rounded-md border border-slate-800/80 bg-slate-950/85 px-2 py-0.5 text-[10px] text-slate-400 backdrop-blur-sm">
+            Click any road segment to simulate flooding or closure
+          </div>
         </div>
       )}
     </div>

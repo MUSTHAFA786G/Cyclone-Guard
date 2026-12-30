@@ -1,43 +1,60 @@
--- CycloneGuard Supabase PostgreSQL Schema (Mangaluru Demo)
--- Run this SQL in your Supabase SQL Editor when ready to persist scenarios & plans.
+-- =============================================================================
+-- CycloneGuard — Supabase PostgreSQL Schema (Mangaluru Coastal Belt Demo)
+-- 7 normalized tables with PKs, FKs, CHECK constraints, FK indexes, and RLS.
+-- Run this file first in Supabase SQL Editor, then run supabase/seed.sql.
+-- =============================================================================
 
 create extension if not exists pgcrypto;
 
--- 1. Vulnerable coastal villages
+-- Helper trigger to keep updated_at fresh on mutable tables
+create or replace function public.set_updated_at()
+returns trigger
+language plpgsql
+as $$
+begin
+  new.updated_at = now();
+  return new;
+end;
+$$;
+
+-- 1. villages — vulnerable coastal & estuary settlements
 create table if not exists public.villages (
   id text primary key,
   name text not null,
   zone text not null,
-  lat double precision not null,
-  lng double precision not null,
+  lat double precision not null check (lat between -90 and 90),
+  lng double precision not null check (lng between -180 and 180),
   population integer not null check (population >= 0),
-  evac_target integer not null check (evac_target >= 0),
+  evac_target integer not null check (evac_target >= 0 and evac_target <= population),
   vulnerable_share double precision not null check (vulnerable_share between 0 and 1),
   vulnerability text not null check (vulnerability in ('critical', 'high', 'moderate')),
   elevation_m double precision not null,
-  surge_risk_m double precision not null,
-  notes text default '',
-  created_at timestamptz not null default now()
+  surge_risk_m double precision not null check (surge_risk_m >= 0),
+  notes text not null default '',
+  created_at timestamptz not null default now(),
+  updated_at timestamptz not null default now()
 );
 
--- 2. Elevated inland shelters
+-- 2. shelters — elevated inland emergency shelters
 create table if not exists public.shelters (
   id text primary key,
   name text not null,
   type text not null,
-  lat double precision not null,
-  lng double precision not null,
+  lat double precision not null check (lat between -90 and 90),
+  lng double precision not null check (lng between -180 and 180),
   capacity integer not null check (capacity > 0),
-  current_occupancy integer not null default 0 check (current_occupancy >= 0),
+  current_occupancy integer not null default 0 check (current_occupancy >= 0 and current_occupancy <= capacity),
   elevation_m double precision not null,
   has_medical boolean not null default false,
   has_generator boolean not null default false,
   has_water_plant boolean not null default false,
-  created_at timestamptz not null default now()
+  status text not null default 'open' check (status in ('open', 'full', 'standby', 'closed')),
+  created_at timestamptz not null default now(),
+  updated_at timestamptz not null default now()
 );
 
--- 3. Road network segments
-create table if not exists public.road_segments (
+-- 3. roads — evacuation road segments & bridges
+create table if not exists public.roads (
   id text primary key,
   name text not null,
   from_node text not null,
@@ -46,70 +63,178 @@ create table if not exists public.road_segments (
   travel_min double precision not null check (travel_min > 0),
   risk_level text not null check (risk_level in ('low', 'medium', 'high')),
   is_bridge boolean not null default false,
+  status text not null default 'open' check (status in ('open', 'flooded', 'closed')),
   coords jsonb not null,
-  created_at timestamptz not null default now()
+  created_at timestamptz not null default now(),
+  updated_at timestamptz not null default now()
 );
 
--- 4. Saved disaster simulation runs / optimization snapshots
-create table if not exists public.evacuation_runs (
+-- 4. optimization_runs — snapshot metadata for each evacuation solve
+create table if not exists public.optimization_runs (
   id uuid primary key default gen_random_uuid(),
   scenario_name text not null,
   solver_used text not null,
-  demand_multiplier double precision not null default 1.0,
+  demand_multiplier double precision not null default 1.0 check (demand_multiplier between 0.5 and 3.0),
+  risk_weight double precision not null default 1.0 check (risk_weight between 0 and 5.0),
   closed_road_ids jsonb not null default '[]'::jsonb,
   flooded_road_ids jsonb not null default '[]'::jsonb,
-  total_evac_target integer not null,
-  total_assigned integer not null,
-  total_unassigned integer not null,
-  avg_travel_min double precision not null,
-  assignments jsonb not null default '[]'::jsonb,
+  total_evac_target integer not null check (total_evac_target >= 0),
+  total_assigned integer not null check (total_assigned >= 0),
+  total_unassigned integer not null check (total_unassigned >= 0),
+  avg_travel_min double precision not null check (avg_travel_min >= 0),
+  max_travel_min double precision not null default 0 check (max_travel_min >= 0),
+  compute_time_ms double precision not null default 0 check (compute_time_ms >= 0),
   relief_summary jsonb,
   created_at timestamptz not null default now()
 );
 
--- Row Level Security (public read for demo reference tables; anon insert allowed on runs)
+-- 5. evacuation_assignments — normalized village-to-shelter allocation rows per run
+create table if not exists public.evacuation_assignments (
+  id uuid primary key default gen_random_uuid(),
+  run_id uuid not null references public.optimization_runs(id) on delete cascade,
+  village_id text not null references public.villages(id) on delete restrict,
+  shelter_id text not null references public.shelters(id) on delete restrict,
+  evacuees integer not null check (evacuees > 0),
+  distance_km double precision not null check (distance_km >= 0),
+  travel_min double precision not null check (travel_min >= 0),
+  risk_score double precision not null default 0 check (risk_score >= 0),
+  uses_flooded boolean not null default false,
+  road_ids jsonb not null default '[]'::jsonb,
+  created_at timestamptz not null default now()
+);
+
+-- 6. relief_inventory — stock & required supply levels per shelter
+create table if not exists public.relief_inventory (
+  id uuid primary key default gen_random_uuid(),
+  shelter_id text not null references public.shelters(id) on delete cascade,
+  item_key text not null,
+  item_label text not null,
+  unit text not null,
+  stock_quantity integer not null default 0 check (stock_quantity >= 0),
+  required_quantity integer not null default 0 check (required_quantity >= 0),
+  updated_at timestamptz not null default now(),
+  unique (shelter_id, item_key)
+);
+
+-- 7. disaster_events — cyclone advisories, road closures, flooding & shelter alerts
+create table if not exists public.disaster_events (
+  id uuid primary key default gen_random_uuid(),
+  event_type text not null check (event_type in (
+    'cyclone_advisory', 'road_closure', 'flooding', 'shelter_alert', 'evacuation_alert'
+  )),
+  severity text not null check (severity in ('critical', 'warning', 'info')),
+  title text not null,
+  description text not null default '',
+  road_id text references public.roads(id) on delete set null,
+  village_id text references public.villages(id) on delete set null,
+  shelter_id text references public.shelters(id) on delete set null,
+  active boolean not null default true,
+  created_at timestamptz not null default now()
+);
+
+-- Updated-at triggers
+drop trigger if exists trg_villages_updated_at on public.villages;
+create trigger trg_villages_updated_at before update on public.villages
+  for each row execute function public.set_updated_at();
+
+drop trigger if exists trg_shelters_updated_at on public.shelters;
+create trigger trg_shelters_updated_at before update on public.shelters
+  for each row execute function public.set_updated_at();
+
+drop trigger if exists trg_roads_updated_at on public.roads;
+create trigger trg_roads_updated_at before update on public.roads
+  for each row execute function public.set_updated_at();
+
+drop trigger if exists trg_relief_inventory_updated_at on public.relief_inventory;
+create trigger trg_relief_inventory_updated_at before update on public.relief_inventory
+  for each row execute function public.set_updated_at();
+
+-- Indexes (including every foreign key column + common filter/sort paths)
+create index if not exists idx_villages_vulnerability on public.villages(vulnerability);
+create index if not exists idx_shelters_status on public.shelters(status);
+create index if not exists idx_roads_status on public.roads(status);
+create index if not exists idx_roads_is_bridge on public.roads(is_bridge) where is_bridge = true;
+create index if not exists idx_optimization_runs_created_at on public.optimization_runs(created_at desc);
+
+create index if not exists idx_evac_assign_run_id on public.evacuation_assignments(run_id);
+create index if not exists idx_evac_assign_village_id on public.evacuation_assignments(village_id);
+create index if not exists idx_evac_assign_shelter_id on public.evacuation_assignments(shelter_id);
+
+create index if not exists idx_relief_inventory_shelter_id on public.relief_inventory(shelter_id);
+create index if not exists idx_relief_inventory_item_key on public.relief_inventory(item_key);
+
+create index if not exists idx_disaster_events_active_created on public.disaster_events(active, created_at desc);
+create index if not exists idx_disaster_events_road_id on public.disaster_events(road_id) where road_id is not null;
+create index if not exists idx_disaster_events_village_id on public.disaster_events(village_id) where village_id is not null;
+create index if not exists idx_disaster_events_shelter_id on public.disaster_events(shelter_id) where shelter_id is not null;
+
+-- =============================================================================
+-- Row Level Security (RLS)
+-- Public read for demonstration dashboard; all writes require authenticated
+-- coordinator role OR server-side FastAPI using SUPABASE_SERVICE_ROLE_KEY.
+-- NEVER expose SUPABASE_SERVICE_ROLE_KEY in frontend code.
+-- =============================================================================
+
 alter table public.villages enable row level security;
 alter table public.shelters enable row level security;
-alter table public.road_segments enable row level security;
-alter table public.evacuation_runs enable row level security;
+alter table public.roads enable row level security;
+alter table public.optimization_runs enable row level security;
+alter table public.evacuation_assignments enable row level security;
+alter table public.relief_inventory enable row level security;
+alter table public.disaster_events enable row level security;
 
+-- Read policies (public demonstration data)
 drop policy if exists "Public read villages" on public.villages;
-create policy "Public read villages" on public.villages for select using (true);
+create policy "Public read villages" on public.villages for select to anon, authenticated using (true);
 
 drop policy if exists "Public read shelters" on public.shelters;
-create policy "Public read shelters" on public.shelters for select using (true);
+create policy "Public read shelters" on public.shelters for select to anon, authenticated using (true);
 
-drop policy if exists "Public read road_segments" on public.road_segments;
-create policy "Public read road_segments" on public.road_segments for select using (true);
+drop policy if exists "Public read roads" on public.roads;
+create policy "Public read roads" on public.roads for select to anon, authenticated using (true);
 
-drop policy if exists "Public read evacuation_runs" on public.evacuation_runs;
-create policy "Public read evacuation_runs" on public.evacuation_runs for select using (true);
+drop policy if exists "Public read optimization_runs" on public.optimization_runs;
+create policy "Public read optimization_runs" on public.optimization_runs for select to anon, authenticated using (true);
 
-drop policy if exists "Demo insert evacuation_runs" on public.evacuation_runs;
-create policy "Demo insert evacuation_runs" on public.evacuation_runs for insert with check (true);
--- NOTE: For production deployments, restrict inserts to authenticated coordinators (`auth.role() = 'authenticated'`).
+drop policy if exists "Public read evacuation_assignments" on public.evacuation_assignments;
+create policy "Public read evacuation_assignments" on public.evacuation_assignments for select to anon, authenticated using (true);
 
--- Seed core Mangaluru demo data (idempotent)
-insert into public.villages (id, name, zone, lat, lng, population, evac_target, vulnerable_share, vulnerability, elevation_m, surge_risk_m, notes) values
-  ('v-bengre', 'Kasba Bengre', 'Central Estuary', 12.8782, 74.8235, 1450, 1050, 0.34, 'critical', 2.4, 3.1, 'Narrow sandbar peninsula between Arabian Sea and Gurupura river.'),
-  ('v-tannirbhavi', 'Tannirbhavi', 'Central Estuary', 12.8935, 74.8148, 1180, 820, 0.31, 'critical', 2.8, 2.9, 'Exposed coastal belt relying on ferry or Panambur beach road.'),
-  ('v-ullal', 'Ullal', 'South Coast', 12.8058, 74.8442, 3400, 1150, 0.28, 'high', 4.1, 2.5, 'Dense coastal town south of Netravati estuary; bridge chokepoint.'),
-  ('v-someshwara', 'Someshwara', 'South Coast', 12.7850, 74.8548, 1620, 680, 0.26, 'high', 5.0, 2.3, 'High wave overtopping risk along rocky coastal stretch.'),
-  ('v-bolar', 'Bolar & Hoige Bazar', 'Netravati Riverfront', 12.8565, 74.8325, 1950, 740, 0.30, 'high', 3.5, 2.2, 'Low-lying riverfront fishing settlement vulnerable to backwater flooding.'),
-  ('v-panambur', 'Panambur', 'North Port Margin', 12.9565, 74.8052, 2100, 780, 0.25, 'high', 4.6, 2.4, 'Beachfront settlement adjacent to NMPA corridor and Kuloor bridge.'),
-  ('v-surathkal', 'Surathkal', 'North Coast', 13.0068, 74.7943, 2650, 640, 0.22, 'moderate', 7.2, 1.8, 'Northern coastal town with quick inland access to elevated campus.'),
-  ('v-sasihithlu', 'Sasihithlu', 'North Estuary', 13.0630, 74.7778, 980, 520, 0.33, 'high', 2.9, 2.6, 'Estuary sandbar village north of Surathkal.'),
-  ('v-jeppinamogaru', 'Jeppinamogaru', 'Netravati Floodplain', 12.8435, 74.8635, 1820, 460, 0.24, 'moderate', 6.4, 1.5, 'Low-lying Netravati north bank prone to waterlogging.'),
-  ('v-mulki', 'Mulki', 'North Estuary', 13.0906, 74.7928, 1750, 410, 0.23, 'moderate', 5.8, 1.7, 'Shambhavi estuary town needing river-margin evacuation.')
-on conflict (id) do nothing;
+drop policy if exists "Public read relief_inventory" on public.relief_inventory;
+create policy "Public read relief_inventory" on public.relief_inventory for select to anon, authenticated using (true);
 
-insert into public.shelters (id, name, type, lat, lng, capacity, current_occupancy, elevation_m, has_medical, has_generator, has_water_plant) values
-  ('s-kankanady', 'Kankanady Town Hall', 'Civic Shelter', 12.8698, 74.8636, 1250, 80, 26, true, true, true),
-  ('s-kadri', 'Kadri Hill Relief Complex', 'Multi-Purpose Hall', 12.8886, 74.8555, 1350, 110, 42, true, true, true),
-  ('s-bondel', 'Bondel Indoor Stadium', 'Stadium Hub', 12.9278, 74.8722, 1200, 60, 51, true, true, false),
-  ('s-konaje', 'Mangaluru Univ. (Konaje)', 'University Campus', 12.8156, 74.9255, 1600, 90, 88, true, true, true),
-  ('s-deralakatte', 'Deralakatte Medical Hub', 'Medical Shelter', 12.8172, 74.8895, 1100, 120, 72, true, true, true),
-  ('s-vamanjoor', 'Vamanjoor Campus Shelter', 'College Campus', 12.9055, 74.8992, 1000, 40, 64, false, true, true),
-  ('s-kavoor', 'Kavoor Govt. College', 'School Complex', 12.9395, 74.8470, 950, 55, 34, false, true, false),
-  ('s-nitk', 'NITK Elevated Relief Hall', 'University Campus', 13.0125, 74.8085, 1350, 70, 24, true, true, true)
-on conflict (id) do nothing;
+drop policy if exists "Public read disaster_events" on public.disaster_events;
+create policy "Public read disaster_events" on public.disaster_events for select to anon, authenticated using (true);
+
+-- Authenticated write policies (server-side service_role bypasses RLS securely)
+drop policy if exists "Authenticated manage villages" on public.villages;
+create policy "Authenticated manage villages" on public.villages for all to authenticated
+  using ((select auth.role()) = 'authenticated')
+  with check ((select auth.role()) = 'authenticated');
+
+drop policy if exists "Authenticated manage shelters" on public.shelters;
+create policy "Authenticated manage shelters" on public.shelters for all to authenticated
+  using ((select auth.role()) = 'authenticated')
+  with check ((select auth.role()) = 'authenticated');
+
+drop policy if exists "Authenticated manage roads" on public.roads;
+create policy "Authenticated manage roads" on public.roads for all to authenticated
+  using ((select auth.role()) = 'authenticated')
+  with check ((select auth.role()) = 'authenticated');
+
+drop policy if exists "Authenticated insert optimization_runs" on public.optimization_runs;
+create policy "Authenticated insert optimization_runs" on public.optimization_runs for insert to authenticated
+  with check ((select auth.role()) = 'authenticated');
+
+drop policy if exists "Authenticated insert evacuation_assignments" on public.evacuation_assignments;
+create policy "Authenticated insert evacuation_assignments" on public.evacuation_assignments for insert to authenticated
+  with check ((select auth.role()) = 'authenticated');
+
+drop policy if exists "Authenticated manage relief_inventory" on public.relief_inventory;
+create policy "Authenticated manage relief_inventory" on public.relief_inventory for all to authenticated
+  using ((select auth.role()) = 'authenticated')
+  with check ((select auth.role()) = 'authenticated');
+
+drop policy if exists "Authenticated manage disaster_events" on public.disaster_events;
+create policy "Authenticated manage disaster_events" on public.disaster_events for all to authenticated
+  using ((select auth.role()) = 'authenticated')
+  with check ((select auth.role()) = 'authenticated');

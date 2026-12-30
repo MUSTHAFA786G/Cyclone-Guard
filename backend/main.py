@@ -20,6 +20,7 @@ from data import (
     SHELTERS,
     VILLAGES,
 )
+from db import get_db_status, is_supabase_read_configured, list_events, list_inventory, list_runs, save_run
 from optimizer import ORTOOLS_AVAILABLE, calculate_relief_supplies, solve_allocation
 from quantum_demo import QISKIT_AVAILABLE, QISKIT_VERSION, run_quantum_demo
 
@@ -70,6 +71,23 @@ class QuantumRequest(BaseModel):
     layers: int = Field(default=2, ge=1, le=3)
 
 
+class SaveRunRequest(BaseModel):
+    scenario_name: str = Field(min_length=1, max_length=120)
+    solver_used: str = Field(min_length=1, max_length=80)
+    demand_multiplier: float = Field(default=1.0, ge=0.5, le=3.0)
+    risk_weight: float = Field(default=1.0, ge=0.0, le=5.0)
+    closed_road_ids: list[str] = Field(default_factory=list)
+    flooded_road_ids: list[str] = Field(default_factory=list)
+    total_evac_target: int = Field(ge=0)
+    total_assigned: int = Field(ge=0)
+    total_unassigned: int = Field(ge=0)
+    avg_travel_min: float = Field(ge=0.0)
+    max_travel_min: float = Field(default=0.0, ge=0.0)
+    compute_time_ms: float = Field(default=0.0, ge=0.0)
+    relief_summary: dict | None = None
+    assignments: list[dict] = Field(default_factory=list)
+
+
 @app.get("/api/health")
 def health() -> dict:
     return {
@@ -78,8 +96,35 @@ def health() -> dict:
         "ortools_available": ORTOOLS_AVAILABLE,
         "qiskit_available": QISKIT_AVAILABLE,
         "qiskit_version": QISKIT_VERSION,
-        "supabase_configured": bool(os.getenv("SUPABASE_URL") and os.getenv("SUPABASE_ANON_KEY")),
+        "supabase_configured": is_supabase_read_configured(),
+        "database": get_db_status(),
     }
+
+
+@app.get("/api/db/status")
+def db_status() -> dict:
+    return get_db_status()
+
+
+@app.get("/api/runs")
+def get_runs(limit: int = 12) -> dict:
+    return list_runs(limit=max(1, min(50, limit)))
+
+
+@app.post("/api/runs")
+def post_run(req: SaveRunRequest) -> dict:
+    payload = req.model_dump(exclude={"assignments"})
+    return save_run(payload, assignments=req.assignments)
+
+
+@app.get("/api/events")
+def get_events(limit: int = 20) -> dict:
+    return list_events(limit=max(1, min(50, limit)))
+
+
+@app.get("/api/inventory")
+def get_inventory() -> dict:
+    return list_inventory()
 
 
 @app.get("/api/region")

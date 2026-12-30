@@ -24,5 +24,6 @@ backend/.env
 .DS_Store
 Thumbs.db
 *.log
+backend/local_runs.json
 .vscode/*
 !.vscode/extensions.json

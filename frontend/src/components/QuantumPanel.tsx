@@ -1,9 +1,10 @@
 import { useState } from 'react'
-import { Atom, CheckCircle2, Info, Loader2, Play, AlertCircle } from 'lucide-react'
+import { AlertCircle, Atom, CheckCircle2, Clock, Info, Loader2, Play, Sigma } from 'lucide-react'
 import { Bar, BarChart, CartesianGrid, Cell, ResponsiveContainer, Tooltip, XAxis, YAxis } from 'recharts'
-import { Card, CardContent, CardDescription, CardHeader, CardTitle } from '@/components/ui/card'
-import { Button } from '@/components/ui/button'
 import { Badge } from '@/components/ui/badge'
+import { Button } from '@/components/ui/button'
+import { Card, CardContent, CardDescription, CardHeader, CardTitle } from '@/components/ui/card'
+import { PageHeader, StatCard } from '@/components/ui/stat-card'
 import type { QuantumResult } from '@/lib/types'
 
 interface QuantumPanelProps {
@@ -13,7 +14,7 @@ interface QuantumPanelProps {
   backendOnline: boolean
   closedCount: number
   floodedCount: number
-  onRun: (shots: number, layers: number) => void
+  onRun: (shots: number, layers: number, useLiveClosures: boolean) => void
 }
 
 export function QuantumPanel({
@@ -27,45 +28,27 @@ export function QuantumPanel({
 }: QuantumPanelProps) {
   const [shots, setShots] = useState(1024)
   const [layers, setLayers] = useState(2)
+  const [useLiveClosures, setUseLiveClosures] = useState(false)
   const [showCircuit, setShowCircuit] = useState(false)
 
   return (
     <div className="space-y-4">
-      {/* Honesty Disclaimer Banner */}
-      <div className="flex items-start gap-2.5 rounded-xl border border-violet-500/35 bg-violet-950/25 p-3.5 text-xs text-violet-200">
-        <Info className="h-4 w-4 shrink-0 text-violet-400 mt-0.5" />
-        <div>
-          <span className="font-semibold text-violet-100">Simulator Proof-of-Concept:</span>{' '}
-          This module solves a compact <strong>4-qubit (16-state)</strong> QUBO evacuation subproblem
-          for Mangaluru&apos;s top 4 coastal zones using <strong>Qiskit StatevectorSampler</strong> on your
-          local CPU. It reflects your live closed/flooded roads ({closedCount} closed, {floodedCount} flooded),
-          and compares honestly against exact classical enumeration — no quantum hardware or quantum speedup is claimed.
-        </div>
-      </div>
-
-      {/* Runner controls */}
-      <Card>
-        <CardContent className="p-4 flex flex-col gap-3 md:flex-row md:items-center md:justify-between">
-          <div>
-            <div className="flex items-center gap-2">
-              <Atom className="h-4 w-4 text-violet-400" />
-              <h2 className="text-base font-semibold text-white">Qiskit QAOA Optimization Lab</h2>
-              {result?.qiskit_version && (
-                <Badge variant="quantum">Qiskit {result.qiskit_version}</Badge>
-              )}
-            </div>
-            <p className="mt-0.5 text-xs text-slate-400">
-              Each qubit represents a priority coastal zone (0 = Primary Shelter, 1 = Alternate Inland Shelter),
-              with quadratic capacity-overflow penalties encoded via Pauli-Z / ZZ Ising terms.
-            </p>
-          </div>
-          <div className="flex flex-wrap items-center gap-2.5">
+      <PageHeader
+        title="Quantum Optimization Lab (Qiskit Simulator)"
+        description="Standalone 4-qubit QUBO / QAOA experiment kept independent of the main OR-Tools evacuation solver."
+        badge={
+          <Badge variant="quantum">
+            {result?.qiskit_version ? `Qiskit ${result.qiskit_version} · CPU Simulator` : 'Simulator Output Only'}
+          </Badge>
+        }
+        actions={
+          <div className="flex flex-wrap items-center gap-2">
             <label className="flex items-center gap-1.5 text-xs text-slate-300">
-              Depth (p)
+              Depth
               <select
                 value={layers}
                 onChange={(e) => setLayers(Number(e.target.value))}
-                className="rounded-md border border-slate-700 bg-slate-950 px-2 py-1 text-xs text-slate-200"
+                className="h-8 rounded-md border border-slate-700 bg-slate-950 px-2 text-xs text-slate-200"
               >
                 <option value={1}>p = 1</option>
                 <option value={2}>p = 2</option>
@@ -77,7 +60,7 @@ export function QuantumPanel({
               <select
                 value={shots}
                 onChange={(e) => setShots(Number(e.target.value))}
-                className="rounded-md border border-slate-700 bg-slate-950 px-2 py-1 text-xs text-slate-200"
+                className="h-8 rounded-md border border-slate-700 bg-slate-950 px-2 text-xs text-slate-200"
               >
                 <option value={256}>256</option>
                 <option value={512}>512</option>
@@ -87,20 +70,95 @@ export function QuantumPanel({
             </label>
             <Button
               variant="quantum"
-              onClick={() => onRun(shots, layers)}
+              size="sm"
+              onClick={() => onRun(shots, layers, useLiveClosures)}
               disabled={loading || !backendOnline}
             >
               {loading ? <Loader2 className="h-3.5 w-3.5 animate-spin" /> : <Play className="h-3.5 w-3.5" />}
-              {loading ? 'Simulating...' : 'Run Qiskit Simulator'}
+              {loading ? 'Simulating...' : 'Run QAOA Experiment'}
             </Button>
           </div>
-        </CardContent>
-      </Card>
+        }
+      />
+
+      {/* Honesty / Simulator Label Banner */}
+      <div className="flex items-start gap-2.5 rounded-xl border border-violet-500/35 bg-violet-950/25 p-3.5 text-xs text-violet-200">
+        <Info className="h-4 w-4 shrink-0 text-violet-400 mt-0.5" />
+        <div className="space-y-1">
+          <div>
+            <span className="font-semibold text-violet-100">Simulator-Generated Results (Not Real Quantum Hardware):</span>{' '}
+            This experiment runs on <strong>Qiskit&apos;s classical CPU StatevectorSampler</strong> using <strong>4 qubits (16 states)</strong>.
+            It is intentionally independent of your main evacuation plan, makes <strong>no claim of quantum advantage or speedup</strong>,
+            and compares directly against exact classical brute-force enumeration.
+          </div>
+          <label className="inline-flex cursor-pointer items-center gap-2 text-[11px] text-violet-300 pt-0.5">
+            <input
+              type="checkbox"
+              checked={useLiveClosures}
+              onChange={(e) => setUseLiveClosures(e.target.checked)}
+              className="accent-violet-500 cursor-pointer"
+            />
+            Optional: Mirror live map closures into this experiment ({closedCount} closed, {floodedCount} flooded)
+          </label>
+        </div>
+      </div>
+
+      {/* Problem Formulation: Objective, Variables & Constraints */}
+      <div className="grid grid-cols-1 gap-4 lg:grid-cols-3">
+        <Card className="lg:col-span-2">
+          <CardHeader className="pb-2">
+            <CardTitle className="flex items-center gap-2">
+              <Sigma className="h-4 w-4 text-violet-400" />
+              Optimization Objective (QUBO / Ising Formulation)
+            </CardTitle>
+            <CardDescription>Minimize demand-weighted travel &amp; flood risk plus shelter-crowding penalty.</CardDescription>
+          </CardHeader>
+          <CardContent className="space-y-2.5 text-xs">
+            <div className="rounded-lg border border-slate-800 bg-slate-950/80 px-3.5 py-2.5 font-mono text-[11px] text-sky-300 overflow-x-auto">
+              min&#8339;  C(x) = &Sigma;<sub>i=0..3</sub> (d<sub>i</sub> / 1000) &middot; [c<sub>i,0</sub>(1 &minus; x<sub>i</sub>) + c<sub>i,1</sub> x<sub>i</sub>] + &lambda; &middot; &Sigma;<sub>s</sub> max(0, load<sub>s</sub>(x) &minus; cap<sub>s</sub>)<sup>1.35</sup>
+            </div>
+            <p className="text-[11px] text-slate-400">
+              The 16-state diagonal cost vector is transformed via the <strong>Walsh–Hadamard transform</strong> into exact
+              1-qubit Pauli-Z (<code>Rz</code>) and multi-qubit parity (<code>Rzz</code> / <code>CNOT-Rz-CNOT</code>) terms,
+              parameterized across <em>p</em> QAOA layers and tuned classically using <strong>COBYLA</strong>.
+            </p>
+          </CardContent>
+        </Card>
+
+        <Card>
+          <CardHeader className="pb-2">
+            <CardTitle>Variables &amp; Constraints</CardTitle>
+            <CardDescription>Binary decision encoding across 4 coastal zones.</CardDescription>
+          </CardHeader>
+          <CardContent className="space-y-1.5 text-[11px] text-slate-300">
+            <div className="flex justify-between border-b border-slate-800/80 pb-1">
+              <span className="text-slate-400">Variables</span>
+              <span className="font-mono text-violet-300">x&#8320;, x&#8321;, x&#8322;, x&#8323; &isin; {'{0, 1}'}</span>
+            </div>
+            <div className="flex justify-between border-b border-slate-800/80 pb-1">
+              <span className="text-slate-400">Search space</span>
+              <span className="font-mono">2&#8308; = 16 bitstrings</span>
+            </div>
+            <div className="flex justify-between border-b border-slate-800/80 pb-1">
+              <span className="text-slate-400">Choice encoding</span>
+              <span className="font-mono">0 = Primary, 1 = Alt.</span>
+            </div>
+            <div className="flex justify-between border-b border-slate-800/80 pb-1">
+              <span className="text-slate-400">Capacity penalty</span>
+              <span className="font-mono text-amber-300">&lambda; = 0.045 / excess</span>
+            </div>
+            <div className="flex justify-between">
+              <span className="text-slate-400">Blocked route cost</span>
+              <span className="font-mono text-red-300">95.0 penalty</span>
+            </div>
+          </CardContent>
+        </Card>
+      </div>
 
       {!backendOnline && (
         <div className="flex items-center gap-2 rounded-lg border border-amber-500/40 bg-amber-950/30 p-3 text-xs text-amber-200">
           <AlertCircle className="h-4 w-4 shrink-0" />
-          FastAPI backend is currently offline. Start the backend server to execute live Qiskit simulations.
+          FastAPI backend is offline. Start the backend server to execute live Qiskit simulations.
         </div>
       )}
 
@@ -115,9 +173,9 @@ export function QuantumPanel({
         <Card>
           <CardContent className="p-10 text-center">
             <Atom className="mx-auto h-10 w-10 text-violet-400/70 mb-2" />
-            <div className="text-sm font-medium text-slate-200">Ready to execute Qiskit QAOA demo</div>
+            <div className="text-sm font-medium text-slate-200">Standalone Qiskit Experiment Ready</div>
             <p className="mt-1 text-xs text-slate-400">
-              Click <strong>Run Qiskit Simulator</strong> above to optimize the 4-qubit Mangaluru coastal routing subproblem with COBYLA.
+              Click <strong>Run QAOA Experiment</strong> above to sample the 4-qubit QUBO circuit on the local CPU simulator.
             </p>
           </CardContent>
         </Card>
@@ -125,60 +183,83 @@ export function QuantumPanel({
 
       {result && result.qiskit_available && (
         <>
-          {/* Headline Comparison KPIs */}
-          <div className="grid grid-cols-1 gap-3 md:grid-cols-4">
-            <Card>
-              <CardContent className="p-3.5">
-                <div className="text-[11px] text-slate-400">Best Qiskit Sample</div>
-                <div className="mt-1 flex items-center gap-2">
-                  <span className="font-mono text-lg font-bold text-violet-300">
-                    |{result.best_sampled?.bitstring}⟩
-                  </span>
-                  {result.optimal_match && (
-                    <Badge variant="success">
-                      <CheckCircle2 className="h-2.5 w-2.5" /> Exact Match
-                    </Badge>
-                  )}
-                </div>
-                <div className="text-[11px] text-slate-400 mt-0.5">
-                  Cost: <span className="font-mono text-slate-200">{result.best_sampled?.cost}</span>
-                </div>
-              </CardContent>
-            </Card>
-            <Card>
-              <CardContent className="p-3.5">
-                <div className="text-[11px] text-slate-400">Classical Exact Optimum</div>
-                <div className="mt-1 font-mono text-lg font-bold text-emerald-300">
-                  |{result.exact_optimal.bitstring}⟩
-                </div>
-                <div className="text-[11px] text-slate-400 mt-0.5">
-                  Cost: <span className="font-mono text-slate-200">{result.exact_optimal.cost}</span> (16 states checked)
-                </div>
-              </CardContent>
-            </Card>
-            <Card>
-              <CardContent className="p-3.5">
-                <div className="text-[11px] text-slate-400">Optimal State Probability</div>
-                <div className="mt-1 font-mono text-lg font-bold text-sky-300">
-                  {((result.probability_of_optimal ?? 0) * 100).toFixed(1)}%
-                </div>
-                <div className="text-[11px] text-slate-400 mt-0.5">
-                  Uniform random baseline: <span className="font-mono">6.3%</span>
-                </div>
-              </CardContent>
-            </Card>
-            <Card>
-              <CardContent className="p-3.5">
-                <div className="text-[11px] text-slate-400">Circuit Metrics</div>
-                <div className="mt-1 font-mono text-lg font-bold text-white">
-                  Depth {result.circuit_depth}
-                </div>
-                <div className="text-[11px] text-slate-400 mt-0.5">
-                  {result.num_qubits} qubits · {result.runtime_ms} ms CPU runtime
-                </div>
-              </CardContent>
-            </Card>
+          {/* KPIs */}
+          <div className="grid grid-cols-2 gap-3 lg:grid-cols-4">
+            <StatCard
+              label="Qiskit Simulator Best"
+              value={`|${result.best_sampled?.bitstring}⟩`}
+              sub={`Cost ${result.best_sampled?.cost} · ${result.optimal_match ? 'Matches exact!' : 'Near-optimal'}`}
+              icon={<Atom className="h-4 w-4" />}
+              accent="violet"
+            />
+            <StatCard
+              label="Classical Exact Optimum"
+              value={`|${result.exact_optimal.bitstring}⟩`}
+              sub={`Cost ${result.exact_optimal.cost} (16 states enumerated)`}
+              icon={<CheckCircle2 className="h-4 w-4" />}
+              accent="emerald"
+            />
+            <StatCard
+              label="Optimal Sample Rate"
+              value={`${((result.probability_of_optimal ?? 0) * 100).toFixed(1)}%`}
+              sub={`Random baseline: 6.3% · ratio ${result.normalized_approx_ratio}`}
+              icon={<Atom className="h-4 w-4" />}
+              accent="cyan"
+            />
+            <StatCard
+              label="CPU Execution Time"
+              value={`${result.runtime_ms} ms`}
+              sub={`Depth ${result.circuit_depth} · ${result.shots} shots`}
+              icon={<Clock className="h-4 w-4" />}
+              accent="amber"
+            />
           </div>
+
+          {/* Classical vs Quantum Simulator Comparison Table */}
+          <Card>
+            <CardHeader className="pb-2">
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <CardTitle>Simulator vs. Classical Baseline Comparison</CardTitle>
+                <Badge variant="quantum">Simulator-Generated Result</Badge>
+              </div>
+              <CardDescription>{result.backend_name} · {result.algorithm}</CardDescription>
+            </CardHeader>
+            <CardContent className="p-0">
+              <div className="overflow-x-auto">
+                <table className="w-full text-xs">
+                  <thead className="border-y border-slate-800 bg-slate-950/60 text-[10px] uppercase tracking-wider text-slate-400">
+                    <tr>
+                      <th className="px-4 py-2 text-left">Method</th>
+                      <th className="px-3 py-2 text-left">Best Bitstring</th>
+                      <th className="px-3 py-2 text-right">Objective Cost</th>
+                      <th className="px-3 py-2 text-right">Optimal Match</th>
+                      <th className="px-4 py-2 text-right">Notes</th>
+                    </tr>
+                  </thead>
+                  <tbody className="divide-y divide-slate-800/70">
+                    <tr>
+                      <td className="px-4 py-2.5 font-medium text-violet-300">Qiskit QAOA (StatevectorSampler)</td>
+                      <td className="px-3 py-2.5 font-mono text-white">|{result.best_sampled?.bitstring}⟩</td>
+                      <td className="px-3 py-2.5 text-right font-mono text-white">{result.best_sampled?.cost}</td>
+                      <td className="px-3 py-2.5 text-right">
+                        <Badge variant={result.optimal_match ? 'success' : 'warning'}>
+                          {result.optimal_match ? 'Exact Match' : 'Sub-optimal'}
+                        </Badge>
+                      </td>
+                      <td className="px-4 py-2.5 text-right text-slate-400">Most freq: |{result.most_frequent?.bitstring}⟩ ({((result.most_frequent?.probability ?? 0) * 100).toFixed(1)}%)</td>
+                    </tr>
+                    <tr>
+                      <td className="px-4 py-2.5 font-medium text-emerald-300">Classical Exact Enumeration</td>
+                      <td className="px-3 py-2.5 font-mono text-white">|{result.exact_optimal.bitstring}⟩</td>
+                      <td className="px-3 py-2.5 text-right font-mono text-emerald-300">{result.exact_optimal.cost}</td>
+                      <td className="px-3 py-2.5 text-right"><Badge variant="success">Reference</Badge></td>
+                      <td className="px-4 py-2.5 text-right text-slate-400">Checks all 16 states deterministically</td>
+                    </tr>
+                  </tbody>
+                </table>
+              </div>
+            </CardContent>
+          </Card>
 
           <div className="grid grid-cols-1 gap-4 lg:grid-cols-2">
             {/* Probability Histogram */}
@@ -186,7 +267,7 @@ export function QuantumPanel({
               <CardHeader>
                 <CardTitle>Sampled Bitstring Distribution (Top 8)</CardTitle>
                 <CardDescription>
-                  {result.shots} shots sampled via {result.backend_name}
+                  {result.shots} simulator shots · Optimized via COBYLA
                 </CardDescription>
               </CardHeader>
               <CardContent className="space-y-3">
@@ -226,9 +307,9 @@ export function QuantumPanel({
             {/* Qubit Encoding & Best Solution */}
             <Card>
               <CardHeader>
-                <CardTitle>Qubit Encoding &amp; Selected Routes</CardTitle>
+                <CardTitle>Qubit Variable Mapping &amp; Solution</CardTitle>
                 <CardDescription>
-                  Optimal bitstring <span className="font-mono text-emerald-300">|{result.exact_optimal.bitstring}⟩</span> mapped back to Mangaluru shelters.
+                  Best sample <span className="font-mono text-emerald-300">|{result.best_sampled?.bitstring}⟩</span> decoded into shelter assignments.
                 </CardDescription>
               </CardHeader>
               <CardContent className="space-y-2">
@@ -273,7 +354,7 @@ export function QuantumPanel({
                 })}
                 {result.optimized_angles && (
                   <div className="pt-1 text-[10px] font-mono text-slate-400">
-                    γ = [{result.optimized_angles.gammas.join(', ')}] · β = [{result.optimized_angles.betas.join(', ')}]
+                    &gamma; = [{result.optimized_angles.gammas.join(', ')}] &middot; &beta; = [{result.optimized_angles.betas.join(', ')}]
                   </div>
                 )}
               </CardContent>

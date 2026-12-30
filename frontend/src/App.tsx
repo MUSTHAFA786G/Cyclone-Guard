@@ -357,13 +357,13 @@ export function App() {
     setRegion((prev) => ({ ...prev, shelters: [shelter, ...prev.shelters] }))
   }
 
-  const handleRunQuantum = async (shots: number, layers: number) => {
+  const handleRunQuantum = async (shots: number, layers: number, useLiveClosures: boolean) => {
     setQuantumLoading(true)
     setQuantumError(null)
     try {
       const res = await fetchQuantumDemo({
-        closed_road_ids: closedRoadIds,
-        flooded_road_ids: floodedRoadIds,
+        closed_road_ids: useLiveClosures ? closedRoadIds : [],
+        flooded_road_ids: useLiveClosures ? floodedRoadIds : [],
         shots,
         layers,
       })

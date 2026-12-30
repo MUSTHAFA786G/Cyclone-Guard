@@ -98,11 +98,15 @@ def extract_polyline(g: nx.Graph, path_nodes: list[str]) -> tuple[list[list[floa
     return full_coords, road_ids, road_names, uses_flooded
 
 
+PRIORITY_BONUS = {"critical": 1.45, "high": 1.2, "moderate": 1.0}
+
+
 def solve_allocation(
     closed_road_ids: list[str] | None = None,
     flooded_road_ids: list[str] | None = None,
     shelter_capacity_overrides: dict[str, int] | None = None,
     village_demand_overrides: dict[str, int] | None = None,
+    village_risk_overrides: dict[str, str] | None = None,
     demand_multiplier: float = 1.0,
     prefer_solver: str = "auto",
     risk_weight: float = 1.0,
@@ -113,12 +117,24 @@ def solve_allocation(
     flooded_set = set(flooded_road_ids or [])
     cap_overrides = shelter_capacity_overrides or {}
     dem_overrides = village_demand_overrides or {}
+    risk_overrides = village_risk_overrides or {}
     names = get_node_names()
 
     g = build_road_graph(closed_set, flooded_set, risk_weight=risk_weight)
 
     demands: dict[str, int] = {
         v["id"]: max(0, int(round(dem_overrides.get(v["id"], v["evac_target"]) * demand_multiplier)))
+        for v in VILLAGES
+    }
+    # Priority weight ensures critical & vulnerable settlements are evacuated first when capacity is scarce
+    unserved_penalties: dict[str, int] = {
+        v["id"]: int(
+            round(
+                UNSERVED_COST_PER_PERSON
+                * PRIORITY_BONUS.get(risk_overrides.get(v["id"], v["vulnerability"]), 1.0)
+                * (1.0 + 0.35 * float(v["vulnerable_share"]))
+            )
+        )
         for v in VILLAGES
     }
     capacities: dict[str, int] = {}
@@ -166,9 +182,9 @@ def solve_allocation(
 
     if use_ortools:
         solver_used = "ortools_min_cost_flow"
-        flows, unserved_by_village = _solve_with_ortools(demands, capacities, path_info)
+        flows, unserved_by_village = _solve_with_ortools(demands, capacities, path_info, unserved_penalties)
     else:
-        flows, unserved_by_village = _solve_with_networkx(demands, capacities, path_info)
+        flows, unserved_by_village = _solve_with_networkx(demands, capacities, path_info, unserved_penalties)
 
     # Build assignments output
     assignments: list[dict[str, Any]] = []
@@ -375,7 +391,9 @@ def _solve_with_ortools(
     demands: dict[str, int],
     capacities: dict[str, int],
     path_info: dict[tuple[str, str], dict[str, Any]],
+    unserved_penalties: dict[str, int] | None = None,
 ) -> tuple[dict[tuple[str, str], int], dict[str, int]]:
+    pen = unserved_penalties or {}
     smcf = ortools_mcf.SimpleMinCostFlow()
     node_idx: dict[str, int] = {}
 
@@ -397,7 +415,9 @@ def _solve_with_ortools(
             continue
         smcf.set_node_supply(idx(vid), d)
         # Emergency overflow arc so isolated villages don't crash feasibility
-        ua = smcf.add_arc_with_capacity_and_unit_cost(idx(vid), sink_unserved, d, UNSERVED_COST_PER_PERSON)
+        ua = smcf.add_arc_with_capacity_and_unit_cost(
+            idx(vid), sink_unserved, d, pen.get(vid, UNSERVED_COST_PER_PERSON)
+        )
         unserved_arc_map[ua] = vid
 
     for (vid, sid), info in path_info.items():
@@ -444,7 +464,9 @@ def _solve_with_networkx(
     demands: dict[str, int],
     capacities: dict[str, int],
     path_info: dict[tuple[str, str], dict[str, Any]],
+    unserved_penalties: dict[str, int] | None = None,
 ) -> tuple[dict[tuple[str, str], int], dict[str, int]]:
+    pen = unserved_penalties or {}
     fg = nx.DiGraph()
     total_demand = sum(demands.values())
     fg.add_node("COLLECTOR", demand=total_demand)
@@ -457,7 +479,7 @@ def _solve_with_networkx(
         if d <= 0:
             continue
         fg.add_node(vid, demand=-d)
-        fg.add_edge(vid, "UNSERVED_SINK", capacity=d, weight=UNSERVED_COST_PER_PERSON)
+        fg.add_edge(vid, "UNSERVED_SINK", capacity=d, weight=pen.get(vid, UNSERVED_COST_PER_PERSON))
 
     for s in SHELTERS:
         sid = s["id"]

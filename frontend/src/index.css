@@ -76,10 +76,12 @@ body {
   background: #334e7b;
 }
 
-/* Leaflet command-center dark overrides */
+/* Leaflet command-center dark overrides (GPU-composited for smooth 144Hz panning) */
 .leaflet-container {
   background: #081224;
   font-family: var(--font-sans);
+  transform: translateZ(0);
+  will-change: transform;
 }
 .leaflet-popup-content-wrapper {
   background: #0f192d;
@@ -151,18 +153,57 @@ body {
   animation: pulse-ring 2s ease-out infinite;
 }
 
+/* Recharts global dark-theme readability — NEVER render black/dark text in any chart */
+.recharts-wrapper {
+  contain: layout style;
+}
+.recharts-wrapper,
+.recharts-surface text,
+.recharts-text,
+.recharts-cartesian-axis-tick-value,
+.recharts-label,
+.recharts-legend-item-text,
+.recharts-default-tooltip,
+.recharts-tooltip-label,
+.recharts-tooltip-item,
+.recharts-tooltip-item-name,
+.recharts-tooltip-item-value,
+.recharts-tooltip-item-separator {
+  color: #f8fafc !important;
+  fill: #f1f5f9 !important;
+}
+.recharts-default-tooltip {
+  background-color: #0f172a !important;
+  border: 1px solid #334155 !important;
+  border-radius: 8px !important;
+  box-shadow: 0 12px 28px rgba(0, 0, 0, 0.6) !important;
+}
+.recharts-tooltip-label {
+  font-weight: 700 !important;
+  margin-bottom: 4px !important;
+}
+
 @media print {
   aside,
-  header {
+  header,
+  button,
+  .leaflet-control-zoom {
     display: none !important;
   }
   body {
     background: #070d1a !important;
-    -webkit-print-color-adjust: exact;
-    print-color-adjust: exact;
+    color: #f8fafc !important;
+    -webkit-print-color-adjust: exact !important;
+    print-color-adjust: exact !important;
   }
   main {
-    padding: 0 !important;
+    padding: 8px !important;
+    margin: 0 !important;
     max-width: 100% !important;
+  }
+  .rounded-xl,
+  table tr {
+    break-inside: avoid !important;
+    page-break-inside: avoid !important;
   }
 }

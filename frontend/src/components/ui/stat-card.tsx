@@ -42,7 +42,7 @@ const ACCENT_MAP = {
 
 export function StatCard({ label, value, sub, icon, accent = 'cyan', footer }: StatCardProps) {
   return (
-    <div className="rounded-xl border border-slate-800/90 bg-slate-900/70 p-3.5 backdrop-blur-sm transition-colors hover:border-slate-700/90">
+    <div className="rounded-xl border border-slate-800/90 bg-slate-900/95 p-3.5 transition-colors hover:border-slate-700/90">
       <div className="flex items-start justify-between gap-2">
         <div className="min-w-0">
           <div className="text-[10px] font-semibold uppercase tracking-wider text-slate-400 truncate">

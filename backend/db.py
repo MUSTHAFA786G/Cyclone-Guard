@@ -138,7 +138,8 @@ def list_runs(limit: int = 12) -> dict[str, Any]:
                 "GET",
                 f"optimization_runs?select=id,scenario_name,solver_used,demand_multiplier,closed_road_ids,flooded_road_ids,total_evac_target,total_assigned,total_unassigned,avg_travel_min,max_travel_min,compute_time_ms,created_at&order=created_at.desc&limit={int(limit)}",
             )
-            return {"storage": "supabase", "runs": rows or []}
+            if rows:
+                return {"storage": "supabase", "runs": rows}
         except (urllib.error.URLError, TimeoutError, RuntimeError):
             pass
 

@@ -8,17 +8,17 @@ import type {
 /** Deterministic Mangaluru fallback dataset so the UI works even if the backend is offline. */
 export const FALLBACK_REGION: RegionPayload = {
   meta: {
-    name: 'Mangaluru Coastal Belt, Karnataka',
-    center: [12.9141, 74.856],
-    zoom: 11,
-    cyclone_name: 'Cyclone Karavali (Demo)',
+    name: 'Active Coastal Sector',
+    center: [16.8, 78.6],
+    zoom: 5,
+    cyclone_name: 'Active Cyclone Scenario (Demo)',
     category: 'Very Severe Cyclonic Storm (Demo)',
     wind_kmh: 135,
     pressure_hpa: 968,
     landfall_eta_hours: 9.5,
     storm_surge_m: 2.8,
     advisory_note:
-      'Demonstration scenario data for hackathon evaluation. Not an official IMD/KSNDMC alert.',
+      'Demonstration scenario data for evaluation. Not an official IMD alert.',
   },
   cyclone_track: [
     { label: 'T-12h', lat: 12.18, lng: 73.55, wind_kmh: 110, radius_km: 48 },

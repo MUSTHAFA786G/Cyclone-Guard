@@ -75,7 +75,7 @@ export function QuantumPanel({
               disabled={loading || !backendOnline}
             >
               {loading ? <Loader2 className="h-3.5 w-3.5 animate-spin" /> : <Play className="h-3.5 w-3.5" />}
-              {loading ? 'Simulating...' : 'Run QAOA Experiment'}
+              {loading ? 'Simulating...' : 'RUN QUANTUM OPTIMIZATION'}
             </Button>
           </div>
         }

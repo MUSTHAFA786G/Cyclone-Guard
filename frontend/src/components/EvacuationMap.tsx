@@ -1,7 +1,19 @@
 import { useEffect, useRef, useState } from 'react'
 import L from 'leaflet'
-import { Layers, RotateCcw, Map as MapIcon } from 'lucide-react'
+import { Eye, Layers, RotateCcw } from 'lucide-react'
 import type { OptimizationPlan, RegionPayload } from '@/lib/types'
+import { getBedStatus } from '@/lib/shelterStatus'
+import { StreetViewModal } from '@/components/StreetViewModal'
+import {
+  getSavedMapLayer,
+  MAP_CENTER,
+  MAP_LAYER_LIST,
+  MAP_DEFAULT_ZOOM,
+  OSM_TILE_LAYER_OPTIONS,
+  saveMapLayer,
+  TILE_PROVIDERS,
+  type MapTileProviderId,
+} from '@/lib/mapConfig'
 import { formatNumber } from '@/lib/utils'
 
 interface EvacuationMapProps {
@@ -14,19 +26,6 @@ interface EvacuationMapProps {
   onSelectRoute: (routeId: string | null) => void
   minHeight?: number | string
   compact?: boolean
-}
-
-const TILE_URLS = {
-  dark: {
-    url: 'https://{s}.basemaps.cartocdn.com/dark_all/{z}/{x}/{y}{r}.png',
-    attr: '&copy; OpenStreetMap &copy; CARTO',
-    label: 'Dark Ops',
-  },
-  osm: {
-    url: 'https://{s}.tile.openstreetmap.org/{z}/{x}/{y}.png',
-    attr: '&copy; OpenStreetMap contributors',
-    label: 'OSM Street',
-  },
 }
 
 const VULN_COLORS = {
@@ -67,7 +66,9 @@ export function EvacuationMap({
     nodes: L.LayerGroup
   } | null>(null)
 
-  const [baseStyle, setBaseStyle] = useState<'dark' | 'osm'>('dark')
+  const [baseStyle, setBaseStyle] = useState<MapTileProviderId>(() => getSavedMapLayer())
+  const [tileWarning, setTileWarning] = useState<string | null>(null)
+  const [streetViewTarget, setStreetViewTarget] = useState<{ lat: number; lng: number; label: string } | null>(null)
   const [showHazards, setShowHazards] = useState(true)
   const [showTrack, setShowTrack] = useState(true)
   const [showRoads, setShowRoads] = useState(true)
@@ -83,17 +84,14 @@ export function EvacuationMap({
   useEffect(() => {
     if (!containerRef.current || mapRef.current) return
     const map = L.map(containerRef.current, {
-      center: [12.92, 74.84],
-      zoom: 11,
+      center: MAP_CENTER,
+      zoom: MAP_DEFAULT_ZOOM,
       zoomControl: false,
       preferCanvas: false,
     })
     L.control.zoom({ position: 'bottomright' }).addTo(map)
-
-    tileLayerRef.current = L.tileLayer(TILE_URLS.dark.url, {
-      attribution: TILE_URLS.dark.attr,
-      maxZoom: 18,
-    }).addTo(map)
+    const routesPane = map.createPane('evacRoutesPane')
+    routesPane.style.zIndex = '620'
 
     layersRef.current = {
       hazards: L.layerGroup().addTo(map),
@@ -130,10 +128,27 @@ export function EvacuationMap({
     if (tileLayerRef.current) {
       map.removeLayer(tileLayerRef.current)
     }
-    tileLayerRef.current = L.tileLayer(TILE_URLS[baseStyle].url, {
-      attribution: TILE_URLS[baseStyle].attr,
-      maxZoom: 18,
-    }).addTo(map)
+    const provider = TILE_PROVIDERS[baseStyle]
+    const layer = L.tileLayer(provider.url, {
+      attribution: provider.attribution,
+      maxZoom: provider.maxZoom,
+      maxNativeZoom: provider.maxNativeZoom,
+      ...OSM_TILE_LAYER_OPTIONS,
+    })
+    let failedCount = 0
+    layer.on('tileerror', () => {
+      failedCount += 1
+      if (failedCount >= 8 && baseStyle !== 'osm') {
+        setTileWarning(`${provider.label} unavailable — temporarily showing Standard Street (OSM).`)
+        setBaseStyle('osm')
+      } else if (failedCount === 2) {
+        setTileWarning(`${provider.label}: some tiles slow to load (retrying).`)
+      }
+    })
+    layer.on('load', () => {
+      if (failedCount === 0) setTileWarning(null)
+    })
+    tileLayerRef.current = layer.addTo(map)
     tileLayerRef.current.bringToBack()
   }, [baseStyle])
 
@@ -154,7 +169,7 @@ export function EvacuationMap({
           fillColor: isCrit ? '#ef4444' : '#f97316',
           fillOpacity: isCrit ? 0.17 : 0.11,
         })
-          .bindTooltip(`<strong>${hz.name}</strong><br/>Surge risk: ${hz.severity.toUpperCase()}`, {
+          .bindTooltip(`<strong>${escapeHtml(hz.name)}</strong><br/>Surge risk: ${escapeHtml(hz.severity.toUpperCase())}`, {
             className: 'cg-tooltip',
             sticky: true,
           })
@@ -191,7 +206,7 @@ export function EvacuationMap({
           fillOpacity: 1,
         })
           .bindTooltip(
-            `<strong>${pt.label}</strong><br/>Wind: ${pt.wind_kmh} km/h · Core ${pt.radius_km} km`,
+            `<strong>${escapeHtml(pt.label)}</strong><br/>Wind: ${pt.wind_kmh} km/h · Core ${pt.radius_km} km`,
             { className: 'cg-tooltip', direction: 'top' },
           )
           .addTo(layers.track)
@@ -216,14 +231,12 @@ export function EvacuationMap({
         const isFlooded = floodedSet.has(road.id)
 
         const color = isClosed
-          ? '#ef4444'
+          ? '#991b1b' // dark crimson red
           : isFlooded
-            ? '#f59e0b'
-            : baseStyle === 'dark'
-              ? '#475569'
-              : '#64748b'
-        const weight = isClosed ? 4.5 : isFlooded ? 3.5 : road.is_bridge ? 3 : 2
-        const dashArray = isClosed ? '6 6' : isFlooded ? '5 5' : undefined
+            ? '#c2410c' // burnt orange
+            : '#047857' // dark emerald green (available on terrain)
+        const weight = isClosed ? 5.5 : isFlooded ? 4.5 : road.is_bridge ? 4 : 3.2
+        const dashArray = isClosed ? '8 6' : isFlooded ? '6 5' : undefined
 
         // Invisible wider hit target makes clicking segments effortless
         const hitLine = L.polyline(road.coords, {
@@ -246,7 +259,7 @@ export function EvacuationMap({
         hitLine
           .bindTooltip(
             `<div>
-              <strong>${road.name}</strong>${road.is_bridge ? ' <span style="color:#38bdf8">[Bridge]</span>' : ''}<br/>
+              <strong>${escapeHtml(road.name)}</strong>${road.is_bridge ? ' <span style="color:#38bdf8">[Bridge]</span>' : ''}<br/>
               <span style="color:${badgeColor};font-weight:600">${statusLabel}</span> · ${road.distance_km} km · ${road.travel_min} min<br/>
               <span style="color:#94a3b8;font-size:10px">Click to cycle: Open → Flooded → Closed</span>
             </div>`,
@@ -280,22 +293,29 @@ export function EvacuationMap({
         const isSelected = selectedRouteId === route.id
         const dimmed = selectedRouteId !== null && !isSelected
         const lineColor = route.uses_flooded
-          ? '#fbbf24'
-          : route.vulnerability === 'critical'
-            ? '#38bdf8'
-            : '#22d3ee'
-        const weight = isSelected ? 6 : Math.max(2.5, Math.min(5, route.evacuees / 260))
+          ? '#c2410c'
+          : '#047857'
+        const weight = isSelected ? 6.5 : Math.max(3.5, Math.min(5.5, route.evacuees / 240))
 
         L.polyline(route.polyline, {
+          pane: 'evacRoutesPane',
+          color: '#ffffff',
+          weight: weight + 3,
+          opacity: dimmed ? 0.16 : 0.82,
+          interactive: false,
+        }).addTo(layers.routes)
+
+        L.polyline(route.polyline, {
+          pane: 'evacRoutesPane',
           color: lineColor,
           weight,
-          opacity: dimmed ? 0.2 : isSelected ? 1 : 0.85,
+          opacity: dimmed ? 0.25 : isSelected ? 1 : 0.98,
           lineCap: 'round',
           lineJoin: 'round',
         })
           .bindTooltip(
             `<div>
-              <strong>${route.village_name} → ${route.shelter_name}</strong><br/>
+              <strong>${escapeHtml(route.village_name)} → ${escapeHtml(route.shelter_name)}</strong><br/>
               ${formatNumber(route.evacuees)} evacuees · ${route.distance_km} km · ${route.travel_min} min
               ${route.uses_flooded ? '<br/><span style="color:#fbbf24">⚠ Uses flooded segment</span>' : ''}
             </div>`,
@@ -313,18 +333,19 @@ export function EvacuationMap({
     const utilMap = new Map(plan.shelter_utilization.map((u) => [u.shelter_id, u]))
     for (const s of region.shelters) {
       const u = utilMap.get(s.id)
-      const pct = u?.utilization_pct ?? 0
       const totalCap = u?.capacity ?? s.capacity
       const occupied = u?.total_occupancy ?? s.current_occupancy
-      const remaining = u?.available_remaining ?? Math.max(0, totalCap - occupied)
+      const bed = getBedStatus({ totalBeds: totalCap, occupiedBeds: occupied })
+      const pct = bed.occupancyPct
+      const remaining = bed.availableBeds
       const assignedVillages = u?.sources ?? []
-      const bg = pct >= 95 ? '#ef4444' : pct >= 75 ? '#f59e0b' : '#10b981'
+      const bg = bed.hex
 
       const icon = L.divIcon({
         className: '',
         html: `<div style="position:relative;display:flex;align-items:center;justify-content:center;width:28px;height:28px;border-radius:7px;background:#0f172a;border:2px solid ${bg};box-shadow:0 3px 10px rgba(0,0,0,0.6);color:${bg};font-weight:700;font-size:12px">
           S
-          <span style="position:absolute;top:-7px;right:-11px;background:${bg};color:#030712;font-size:9px;font-weight:700;padding:0 4px;border-radius:9999px;line-height:13px">${Math.round(pct)}%</span>
+          <span style="position:absolute;top:-7px;right:-11px;background:${bg};color:#030712;font-size:9px;font-weight:700;padding:0 4px;border-radius:9999px;line-height:13px">${bed.status === 'UNAVAILABLE' ? 'OFF' : `${Math.round(pct)}%`}</span>
         </div>`,
         iconSize: [28, 28],
         iconAnchor: [14, 14],
@@ -457,7 +478,7 @@ export function EvacuationMap({
   }, [region, plan, closedRoadIds, floodedRoadIds, selectedRouteId, showRoads, showRoutes, baseStyle])
 
   const resetView = () => {
-    mapRef.current?.setView([12.92, 74.84], 11, { animate: true })
+    mapRef.current?.setView(MAP_CENTER, MAP_DEFAULT_ZOOM, { animate: true })
   }
 
   return (
@@ -491,24 +512,60 @@ export function EvacuationMap({
           </button>
         ))}
         <div className="mx-0.5 h-3.5 w-px bg-slate-700" />
+        <div className="inline-flex rounded border border-slate-800 bg-slate-900 p-0.5">
+          {MAP_LAYER_LIST.map((layerId) => {
+            const p = TILE_PROVIDERS[layerId]
+            const active = baseStyle === layerId
+            return (
+              <button
+                key={layerId}
+                type="button"
+                onClick={() => {
+                  setTileWarning(null)
+                  setBaseStyle(layerId)
+                  saveMapLayer(layerId)
+                }}
+                title={p.label}
+                className={`cursor-pointer rounded px-1.5 py-0.5 text-[10px] font-medium transition-colors ${
+                  active ? 'bg-sky-500 text-slate-950 font-semibold' : 'text-slate-300 hover:text-white'
+                }`}
+              >
+                {p.shortLabel}
+              </button>
+            )
+          })}
+        </div>
         <button
           type="button"
-          onClick={() => setBaseStyle((s) => (s === 'dark' ? 'osm' : 'dark'))}
+          onClick={() => {
+            const center = mapRef.current?.getCenter()
+            if (center) {
+              setStreetViewTarget({ lat: center.lat, lng: center.lng, label: region.meta.name || 'Coastal Sector' })
+            }
+          }}
           className="cursor-pointer inline-flex items-center gap-1 rounded border border-slate-700 bg-slate-900 px-2 py-0.5 text-[10px] font-medium text-slate-300 hover:text-white"
-          title="Switch map basemap"
+          title="Open Street View"
         >
-          <MapIcon className="h-3 w-3" />
-          {baseStyle === 'dark' ? 'OSM' : 'Dark'}
+          <Eye className="h-3 w-3" /> Street View
         </button>
         <button
           type="button"
           onClick={resetView}
           className="cursor-pointer rounded border border-slate-700 bg-slate-900 p-1 text-slate-300 hover:text-white"
-          title="Recenter on Mangaluru"
+          title={`Recenter on ${region.meta.name || 'Coastal Sector'}`}
         >
           <RotateCcw className="h-3 w-3" />
         </button>
       </div>
+
+      {streetViewTarget && (
+        <StreetViewModal
+          lat={streetViewTarget.lat}
+          lng={streetViewTarget.lng}
+          label={streetViewTarget.label}
+          onClose={() => setStreetViewTarget(null)}
+        />
+      )}
 
       {/* Bottom-left compact legend */}
       <div className="pointer-events-auto absolute bottom-3 left-3 z-[400] flex flex-wrap items-center gap-x-3 gap-y-1 rounded-lg border border-slate-800/90 bg-slate-950/90 px-2.5 py-1.5 text-[10px] text-slate-300 shadow-lg backdrop-blur-md">
@@ -525,21 +582,26 @@ export function EvacuationMap({
           <span className="h-2.5 w-2.5 rounded-sm bg-purple-500/40 border border-purple-400" /> Cyclone Zone
         </span>
         <span className="inline-flex items-center gap-1">
-          <span className="h-0.5 w-4 rounded bg-sky-400" /> Evac Route
+          <span className="h-1 w-4 rounded bg-emerald-700 border border-white/70" /> Available Route
         </span>
         <span className="inline-flex items-center gap-1">
-          <span className="h-0.5 w-4 border-t-2 border-dashed border-amber-400" /> Flooded
+          <span className="h-1 w-4 border-t-[3px] border-dashed border-orange-700" /> High-Risk
         </span>
         <span className="inline-flex items-center gap-1">
-          <span className="h-0.5 w-4 border-t-2 border-dashed border-red-500" /> Closed
+          <span className="h-1 w-4 border-t-[3px] border-dashed border-red-800" /> Closed
         </span>
       </div>
 
       {/* Top-right demo-data notice */}
+      {tileWarning && (
+        <div className="pointer-events-none absolute top-14 left-3 z-[400] rounded-md border border-amber-500/40 bg-amber-950/90 px-2.5 py-1 text-[10px] text-amber-200">
+          {tileWarning}
+        </div>
+      )}
       {!compact && (
         <div className="pointer-events-none absolute top-3 right-3 z-[400] hidden sm:flex flex-col items-end gap-1">
           <div className="rounded-md border border-amber-500/35 bg-slate-950/90 px-2 py-0.5 text-[10px] font-medium text-amber-300 backdrop-blur-sm">
-            Demo Region: Mangaluru · Simulated Data Only
+            Demo Region: {region.meta.name || 'Coastal Sector'} · Simulated Data Only
           </div>
           <div className="rounded-md border border-slate-800/80 bg-slate-950/85 px-2 py-0.5 text-[10px] text-slate-400 backdrop-blur-sm">
             Click any road segment to simulate flooding or closure

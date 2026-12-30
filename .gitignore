@@ -25,5 +25,6 @@ backend/.env
 Thumbs.db
 *.log
 backend/local_runs.json
+backend/audit_log.json
 .vscode/*
 !.vscode/extensions.json

@@ -1,5 +1,6 @@
 import { useState } from 'react'
 import { Atom, CheckCircle2, Info, Loader2, Play, AlertCircle } from 'lucide-react'
+import { Bar, BarChart, CartesianGrid, Cell, ResponsiveContainer, Tooltip, XAxis, YAxis } from 'recharts'
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from '@/components/ui/card'
 import { Button } from '@/components/ui/button'
 import { Badge } from '@/components/ui/badge'
@@ -27,8 +28,6 @@ export function QuantumPanel({
   const [shots, setShots] = useState(1024)
   const [layers, setLayers] = useState(2)
   const [showCircuit, setShowCircuit] = useState(false)
-
-  const maxProb = Math.max(...(result?.top_states?.map((s) => s.probability) ?? [0.01]), 0.01)
 
   return (
     <div className="space-y-4">
@@ -190,28 +189,37 @@ export function QuantumPanel({
                   {result.shots} shots sampled via {result.backend_name}
                 </CardDescription>
               </CardHeader>
-              <CardContent className="space-y-2.5">
-                {result.top_states?.map((st) => (
-                  <div key={st.bitstring} className="space-y-1">
-                    <div className="flex items-center justify-between text-xs">
-                      <div className="flex items-center gap-2">
-                        <span className="font-mono font-semibold text-slate-100">|{st.bitstring}⟩</span>
-                        {st.is_optimal && <Badge variant="success">Optimal</Badge>}
-                      </div>
-                      <span className="font-mono text-[11px] text-slate-400">
-                        {st.counts} shots ({(st.probability * 100).toFixed(1)}%) · cost {st.cost}
-                      </span>
-                    </div>
-                    <div className="h-2 w-full overflow-hidden rounded-full bg-slate-800">
-                      <div
-                        className={`h-full rounded-full transition-all duration-300 ${
-                          st.is_optimal ? 'bg-emerald-400' : 'bg-violet-500'
-                        }`}
-                        style={{ width: `${Math.max(4, (st.probability / maxProb) * 100)}%` }}
+              <CardContent className="space-y-3">
+                <div className="h-[230px] w-full">
+                  <ResponsiveContainer width="100%" height="100%">
+                    <BarChart
+                      data={(result.top_states ?? []).map((st) => ({
+                        state: `|${st.bitstring}⟩`,
+                        pct: Number((st.probability * 100).toFixed(1)),
+                        cost: st.cost,
+                        isOptimal: st.is_optimal,
+                      }))}
+                      margin={{ top: 6, right: 8, left: -16, bottom: 0 }}
+                    >
+                      <CartesianGrid strokeDasharray="3 3" stroke="#1e293b" vertical={false} />
+                      <XAxis dataKey="state" tick={{ fill: '#cbd5e1', fontSize: 10 }} axisLine={false} tickLine={false} />
+                      <YAxis tick={{ fill: '#94a3b8', fontSize: 10 }} axisLine={false} tickLine={false} unit="%" />
+                      <Tooltip
+                        contentStyle={{ background: '#0f172a', border: '1px solid #334155', borderRadius: 8, fontSize: 12, color: '#f1f5f9' }}
+                        formatter={(val) => [`${val ?? 0}%`, 'Sample Probability']}
                       />
-                    </div>
-                  </div>
-                ))}
+                      <Bar dataKey="pct" radius={[4, 4, 0, 0]}>
+                        {(result.top_states ?? []).map((st) => (
+                          <Cell key={st.bitstring} fill={st.is_optimal ? '#10b981' : '#8b5cf6'} />
+                        ))}
+                      </Bar>
+                    </BarChart>
+                  </ResponsiveContainer>
+                </div>
+                <div className="flex items-center gap-3 text-[10px] text-slate-400">
+                  <span className="inline-flex items-center gap-1"><span className="h-2.5 w-2.5 rounded-sm bg-emerald-500" /> Classical exact optimum</span>
+                  <span className="inline-flex items-center gap-1"><span className="h-2.5 w-2.5 rounded-sm bg-violet-500" /> Other QAOA sampled states</span>
+                </div>
               </CardContent>
             </Card>
 

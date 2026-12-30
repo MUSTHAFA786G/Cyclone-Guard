@@ -150,3 +150,19 @@ body {
   border: 2px solid currentColor;
   animation: pulse-ring 2s ease-out infinite;
 }
+
+@media print {
+  aside,
+  header {
+    display: none !important;
+  }
+  body {
+    background: #070d1a !important;
+    -webkit-print-color-adjust: exact;
+    print-color-adjust: exact;
+  }
+  main {
+    padding: 0 !important;
+    max-width: 100% !important;
+  }
+}

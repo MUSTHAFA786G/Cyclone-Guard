@@ -12,6 +12,8 @@ interface EvacuationMapProps {
   selectedRouteId: string | null
   onCycleRoadStatus: (roadId: string) => void
   onSelectRoute: (routeId: string | null) => void
+  minHeight?: number | string
+  compact?: boolean
 }
 
 const TILE_URLS = {
@@ -41,6 +43,8 @@ export function EvacuationMap({
   selectedRouteId,
   onCycleRoadStatus,
   onSelectRoute,
+  minHeight = 460,
+  compact = false,
 }: EvacuationMapProps) {
   const containerRef = useRef<HTMLDivElement>(null)
   const mapRef = useRef<L.Map | null>(null)
@@ -372,7 +376,11 @@ export function EvacuationMap({
 
   return (
     <div className="relative h-full w-full overflow-hidden rounded-xl border border-slate-800 bg-slate-950">
-      <div ref={containerRef} className="h-full w-full min-h-[460px]" />
+      <div
+        ref={containerRef}
+        className="h-full w-full"
+        style={{ minHeight: typeof minHeight === 'number' ? `${minHeight}px` : minHeight }}
+      />
 
       {/* Top-left floating layer toolbar */}
       <div className="pointer-events-auto absolute top-3 left-3 z-[400] flex flex-wrap items-center gap-1.5 rounded-lg border border-slate-700/80 bg-slate-950/90 px-2 py-1.5 shadow-xl backdrop-blur-md">
@@ -439,9 +447,11 @@ export function EvacuationMap({
       </div>
 
       {/* Top-right subtle tip */}
-      <div className="pointer-events-none absolute top-3 right-3 z-[400] hidden sm:block rounded-md border border-slate-800/80 bg-slate-950/85 px-2 py-1 text-[10px] text-slate-400 backdrop-blur-sm">
-        Click any road segment to simulate flooding or closure
-      </div>
+      {!compact && (
+        <div className="pointer-events-none absolute top-3 right-3 z-[400] hidden sm:block rounded-md border border-slate-800/80 bg-slate-950/85 px-2 py-1 text-[10px] text-slate-400 backdrop-blur-sm">
+          Click any road segment to simulate flooding or closure
+        </div>
+      )}
     </div>
   )
 }

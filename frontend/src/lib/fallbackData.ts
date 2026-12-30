@@ -865,6 +865,7 @@ export function runClientFallbackOptimize(
   floodedIds: string[],
   demandMultiplier: number,
   riskWeight: number,
+  capacityOverrides: Record<string, number> = {},
 ): OptimizationPlan {
   const t0 = performance.now()
   const closed = new Set(closedIds)
@@ -961,7 +962,8 @@ export function runClientFallbackOptimize(
   const vulnIn: Record<string, number> = {}
   const sources: Record<string, { village_id: string; village_name: string; count: number }[]> = {}
   for (const s of region.shelters) {
-    remCap[s.id] = Math.max(0, s.capacity - s.current_occupancy)
+    const cap = capacityOverrides[s.id] ?? s.capacity
+    remCap[s.id] = Math.max(0, cap - s.current_occupancy)
     incoming[s.id] = 0
     vulnIn[s.id] = 0
     sources[s.id] = []
@@ -1054,20 +1056,21 @@ export function runClientFallbackOptimize(
     assignments,
     unserved_villages: unserved,
     shelter_utilization: region.shelters.map((s) => {
+      const cap = capacityOverrides[s.id] ?? s.capacity
       const inc = incoming[s.id]
       const occ = s.current_occupancy + inc
       return {
         shelter_id: s.id,
         shelter_name: s.name,
-        capacity: s.capacity,
+        capacity: cap,
         baseline_occupancy: s.current_occupancy,
         assigned_incoming: inc,
         total_occupancy: occ,
-        available_remaining: Math.max(0, s.capacity - occ),
-        utilization_pct: Number(((occ / s.capacity) * 100).toFixed(1)),
+        available_remaining: Math.max(0, cap - occ),
+        utilization_pct: cap > 0 ? Number(((occ / cap) * 100).toFixed(1)) : 0,
         vulnerable_evacuees: vulnIn[s.id],
         sources: sources[s.id],
-        overloaded: occ > s.capacity,
+        overloaded: occ > cap,
       }
     }),
     warnings: [...new Set(warnings)],

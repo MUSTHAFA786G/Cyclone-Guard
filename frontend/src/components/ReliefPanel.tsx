@@ -1,4 +1,5 @@
 import { Download, Droplets, HeartPulse, Package, ShieldAlert, Utensils, Fuel, BedDouble } from 'lucide-react'
+import { Bar, BarChart, CartesianGrid, Legend, ResponsiveContainer, Tooltip, XAxis, YAxis } from 'recharts'
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from '@/components/ui/card'
 import { Button } from '@/components/ui/button'
 import { Badge } from '@/components/ui/badge'
@@ -149,6 +150,36 @@ export function ReliefPanel({
           )
         })}
       </div>
+
+      {/* Per-Shelter Supply Chart */}
+      {relief.per_shelter.length > 0 && (
+        <Card>
+          <CardHeader className="pb-2">
+            <CardTitle>Water &amp; Meal Demand by Shelter</CardTitle>
+            <CardDescription>{durationDays}-day allocation including +{bufferPct}% contingency buffer.</CardDescription>
+          </CardHeader>
+          <CardContent className="h-[220px]">
+            <ResponsiveContainer width="100%" height="100%">
+              <BarChart
+                data={relief.per_shelter.map((r) => ({
+                  name: r.shelter_name.split(' ')[0],
+                  water: r.water_liters,
+                  meals: r.food_meals,
+                }))}
+                margin={{ top: 4, right: 12, left: -8, bottom: 0 }}
+              >
+                <CartesianGrid strokeDasharray="3 3" stroke="#1e293b" vertical={false} />
+                <XAxis dataKey="name" tick={{ fill: '#94a3b8', fontSize: 10 }} axisLine={false} tickLine={false} />
+                <YAxis tick={{ fill: '#94a3b8', fontSize: 10 }} axisLine={false} tickLine={false} />
+                <Tooltip contentStyle={{ background: '#0f172a', border: '1px solid #334155', borderRadius: 8, fontSize: 12, color: '#f1f5f9' }} />
+                <Legend wrapperStyle={{ fontSize: 11 }} />
+                <Bar dataKey="water" name="Water (L)" fill="#06b6d4" radius={[3, 3, 0, 0]} />
+                <Bar dataKey="meals" name="Meals" fill="#0ea5e9" radius={[3, 3, 0, 0]} />
+              </BarChart>
+            </ResponsiveContainer>
+          </CardContent>
+        </Card>
+      )}
 
       {/* Per-shelter Breakdown Table */}
       <Card>

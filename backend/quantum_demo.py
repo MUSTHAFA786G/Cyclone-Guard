@@ -10,24 +10,23 @@ execution or quantum speedup/advantage over classical solvers.
 
 from __future__ import annotations
 
+import importlib.metadata
+import importlib.util
 import time
 from typing import Any
 
 import networkx as nx
 import numpy as np
-from scipy.optimize import minimize
 
-try:
-    import qiskit
-    from qiskit import QuantumCircuit
-    from qiskit.circuit import Parameter
-    from qiskit.primitives import StatevectorSampler
-
-    QISKIT_AVAILABLE = True
-    QISKIT_VERSION = qiskit.__version__
-except Exception:
-    qiskit = None
-    QISKIT_AVAILABLE = False
+# Lightweight availability check — avoids eagerly loading Qiskit/SciPy into RAM at startup
+# (important for Render Free 512 MB memory limit & fast cold boots).
+QISKIT_AVAILABLE = importlib.util.find_spec("qiskit") is not None
+if QISKIT_AVAILABLE:
+    try:
+        QISKIT_VERSION = importlib.metadata.version("qiskit")
+    except Exception:
+        QISKIT_VERSION = "installed"
+else:
     QISKIT_VERSION = "unavailable"
 
 from data import SHELTERS, VILLAGES
@@ -113,6 +112,9 @@ def _build_qaoa_circuit(
     p_layers: int = 2,
 ) -> tuple[Any, list[Any], list[Any]]:
     """Construct a diagonal-cost QAOA ansatz circuit for 2^n statevector costs."""
+    from qiskit import QuantumCircuit
+    from qiskit.circuit import Parameter
+
     n = int(np.log2(len(costs)))
     arr = np.array(costs, dtype=float)
     span = max(float(arr.max() - arr.min()), 1e-6)
@@ -219,6 +221,9 @@ def run_quantum_demo(
             "exact_optimal": exact_best,
             "subproblem_options": options,
         }
+
+    from qiskit.primitives import StatevectorSampler
+    from scipy.optimize import minimize
 
     p_layers = max(1, min(3, int(layers)))
     shot_count = max(128, min(4096, int(shots)))

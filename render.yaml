@@ -1,9 +1,10 @@
 services:
-  # FastAPI Backend (OR-Tools + NetworkX + Qiskit QAOA + 752-District RBAC API)
+  # FastAPI Backend (OR-Tools + NetworkX + lazy Qiskit QAOA + 752-District RBAC API)
   - type: web
     name: cycloneguard-api
     runtime: python
     plan: free
+    autoDeploy: true
     rootDir: backend
     buildCommand: pip install --upgrade pip && pip install -r requirements.txt
     startCommand: uvicorn main:app --host 0.0.0.0 --port $PORT
@@ -36,6 +37,7 @@ services:
   - type: web
     name: cycloneguard-web
     runtime: static
+    autoDeploy: true
     rootDir: frontend
     buildCommand: npm ci && npm run build
     staticPublishPath: dist

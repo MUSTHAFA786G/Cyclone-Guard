@@ -122,10 +122,12 @@ def solve_allocation(
         for v in VILLAGES
     }
     capacities: dict[str, int] = {}
+    effective_base_occ: dict[str, int] = {}
     for s in SHELTERS:
-        base_cap = cap_overrides.get(s["id"], s["capacity"])
-        avail = max(0, int(base_cap) - int(s["current_occupancy"]))
-        capacities[s["id"]] = avail
+        base_cap = max(0, int(cap_overrides.get(s["id"], s["capacity"])))
+        base_occ = 0 if base_cap == 0 else min(int(s["current_occupancy"]), base_cap)
+        effective_base_occ[s["id"]] = base_occ
+        capacities[s["id"]] = max(0, base_cap - base_occ)
 
     # Precompute all feasible shortest paths (village -> shelter)
     path_info: dict[tuple[str, str], dict[str, Any]] = {}
@@ -244,16 +246,17 @@ def solve_allocation(
     shelter_utilization = []
     for s in SHELTERS:
         sid = s["id"]
-        cap = cap_overrides.get(sid, s["capacity"])
+        cap = max(0, int(cap_overrides.get(sid, s["capacity"])))
+        base_occ = effective_base_occ[sid]
         incoming = shelter_incoming[sid]
-        occupied_total = s["current_occupancy"] + incoming
+        occupied_total = base_occ + incoming
         pct = round((occupied_total / cap) * 100, 1) if cap > 0 else 0.0
         shelter_utilization.append(
             {
                 "shelter_id": sid,
                 "shelter_name": s["name"],
                 "capacity": cap,
-                "baseline_occupancy": s["current_occupancy"],
+                "baseline_occupancy": base_occ,
                 "assigned_incoming": incoming,
                 "total_occupancy": occupied_total,
                 "available_remaining": max(0, cap - occupied_total),

@@ -35,6 +35,16 @@ const VULN_COLORS = {
   moderate: '#eab308',
 }
 
+/** Escape untrusted/user-supplied strings before interpolating into Leaflet popup/tooltip HTML. */
+function escapeHtml(value: string): string {
+  return value
+    .replaceAll('&', '&amp;')
+    .replaceAll('<', '&lt;')
+    .replaceAll('>', '&gt;')
+    .replaceAll('"', '&quot;')
+    .replaceAll("'", '&#39;')
+}
+
 export function EvacuationMap({
   region,
   plan,
@@ -98,10 +108,15 @@ export function EvacuationMap({
       callbacksRef.current.onSelectRoute(null)
     })
 
-    // Ensure clean layout sizing inside flex containers
+    // Keep map properly sized across responsive viewport/sidebar transitions
+    const resizeObs = new ResizeObserver(() => {
+      map.invalidateSize()
+    })
+    resizeObs.observe(containerRef.current)
     setTimeout(() => map.invalidateSize(), 150)
 
     return () => {
+      resizeObs.disconnect()
       map.remove()
       mapRef.current = null
       layersRef.current = null
@@ -321,7 +336,7 @@ export function EvacuationMap({
               .map(
                 (src) =>
                   `<div style="display:flex;justify-content:space-between;font-size:10px;padding:2px 0;border-bottom:1px solid #1e293b">
-                    <span style="color:#e2e8f0">${src.village_name}</span>
+                    <span style="color:#e2e8f0">${escapeHtml(src.village_name)}</span>
                     <strong style="color:#38bdf8">+${formatNumber(src.count)}</strong>
                   </div>`,
               )
@@ -331,8 +346,8 @@ export function EvacuationMap({
       L.marker([s.lat, s.lng], { icon })
         .bindPopup(
           `<div style="min-width:220px">
-            <div style="font-weight:700;font-size:13px;margin-bottom:2px;color:#f8fafc">${s.name}</div>
-            <div style="color:#94a3b8;font-size:10px;margin-bottom:8px">${s.type} · Elev. ${s.elevation_m}m · Demo Data</div>
+            <div style="font-weight:700;font-size:13px;margin-bottom:2px;color:#f8fafc">${escapeHtml(s.name)}</div>
+            <div style="color:#94a3b8;font-size:10px;margin-bottom:8px">${escapeHtml(s.type)} · Elev. ${s.elevation_m}m · Demo Data</div>
             <div style="display:grid;grid-template-columns:1fr auto;gap:2px 8px;font-size:11px;margin-bottom:8px">
               <span style="color:#94a3b8">Total capacity:</span>
               <strong style="text-align:right;color:#f8fafc">${formatNumber(totalCap)} beds</strong>
@@ -399,7 +414,7 @@ export function EvacuationMap({
               .map(
                 (r) =>
                   `<div style="display:flex;justify-content:space-between;font-size:10px;padding:2px 0;border-bottom:1px solid #1e293b">
-                    <span style="color:#e2e8f0">${r.shelter_name}</span>
+                    <span style="color:#e2e8f0">${escapeHtml(r.shelter_name)}</span>
                     <strong style="color:#38bdf8">${formatNumber(r.evacuees)} (${r.travel_min}m)</strong>
                   </div>`,
               )
@@ -417,24 +432,24 @@ export function EvacuationMap({
         .bindPopup(
           `<div style="min-width:225px">
             <div style="display:flex;justify-content:space-between;align-items:center;gap:6px;margin-bottom:2px">
-              <div style="font-weight:700;font-size:13px;color:#f8fafc">${v.name}</div>
-              <span style="background:${statusBg};color:${statusFg};font-size:9px;font-weight:700;padding:1px 6px;border-radius:99px;white-space:nowrap">${statusLabel}</span>
+              <div style="font-weight:700;font-size:13px;color:#f8fafc">${escapeHtml(v.name)}</div>
+              <span style="background:${statusBg};color:${statusFg};font-size:9px;font-weight:700;padding:1px 6px;border-radius:99px;white-space:nowrap">${escapeHtml(statusLabel)}</span>
             </div>
-            <div style="color:#94a3b8;font-size:10px;margin-bottom:8px">${v.zone} · Elev. ${v.elevation_m}m · Surge ${v.surge_risk_m}m · Demo</div>
+            <div style="color:#94a3b8;font-size:10px;margin-bottom:8px">${escapeHtml(v.zone)} · Elev. ${v.elevation_m}m · Surge ${v.surge_risk_m}m · Demo</div>
             <div style="display:grid;grid-template-columns:1fr auto;gap:2px 8px;font-size:11px;margin-bottom:8px">
               <span style="color:#94a3b8">Population:</span>
               <strong style="text-align:right;color:#f8fafc">${formatNumber(v.population)}</strong>
               <span style="color:#94a3b8">Vulnerable pop.:</span>
               <strong style="text-align:right;color:#fcd34d">${formatNumber(vulnerablePop)} (${Math.round(v.vulnerable_share * 100)}%)</strong>
               <span style="color:#94a3b8">Risk level:</span>
-              <strong style="text-align:right;color:${col};text-transform:uppercase">${v.vulnerability}</strong>
+              <strong style="text-align:right;color:${col};text-transform:uppercase">${escapeHtml(v.vulnerability)}</strong>
               <span style="color:#94a3b8">Assigned / Target:</span>
               <strong style="text-align:right;color:#38bdf8">${formatNumber(assignedTotal)} / ${formatNumber(v.evac_target)}</strong>
             </div>
             <div style="font-size:10px;font-weight:600;text-transform:uppercase;letter-spacing:0.04em;color:#94a3b8;margin-bottom:3px">Assigned Shelter(s)</div>
             <div style="margin-bottom:6px">${shelterListHtml}</div>
-            ${unserved ? `<div style="margin-top:4px;padding:4px 6px;border-radius:6px;background:#7f1d1d;color:#fecaca;font-size:10px">⚠ ${formatNumber(unserved.unassigned)} unassigned — ${unserved.reason}</div>` : ''}
-            <div style="color:#94a3b8;font-size:10px;margin-top:5px">${v.notes}</div>
+            ${unserved ? `<div style="margin-top:4px;padding:4px 6px;border-radius:6px;background:#7f1d1d;color:#fecaca;font-size:10px">⚠ ${formatNumber(unserved.unassigned)} unassigned — ${escapeHtml(unserved.reason)}</div>` : ''}
+            <div style="color:#94a3b8;font-size:10px;margin-top:5px">${escapeHtml(v.notes)}</div>
           </div>`,
         )
         .addTo(layers.nodes)

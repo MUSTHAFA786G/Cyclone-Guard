@@ -61,8 +61,8 @@ class OptimizeRequest(BaseModel):
 
 
 class ReliefRequest(OptimizeRequest):
-    duration_days: int = Field(default=3, ge=1, le=14)
-    buffer_pct: float = Field(default=15.0, ge=0.0, le=50.0)
+    duration_days: int = Field(default=3, ge=1, le=30)
+    buffer_pct: float = Field(default=15.0, ge=0.0, le=100.0)
 
 
 class QuantumRequest(BaseModel):
@@ -149,11 +149,14 @@ def get_scenarios() -> list[dict]:
 
 @app.post("/api/optimize")
 def optimize(req: OptimizeRequest) -> dict:
+    # Sanitize negative overrides safely
+    clean_caps = {k: max(0, min(10000, int(v))) for k, v in req.shelter_capacity_overrides.items()}
+    clean_demands = {k: max(0, min(50000, int(v))) for k, v in req.village_demand_overrides.items()}
     plan = solve_allocation(
         closed_road_ids=req.closed_road_ids,
         flooded_road_ids=req.flooded_road_ids,
-        shelter_capacity_overrides=req.shelter_capacity_overrides,
-        village_demand_overrides=req.village_demand_overrides,
+        shelter_capacity_overrides=clean_caps,
+        village_demand_overrides=clean_demands,
         demand_multiplier=req.demand_multiplier,
         prefer_solver=req.prefer_solver,
         risk_weight=req.risk_weight,
@@ -163,11 +166,13 @@ def optimize(req: OptimizeRequest) -> dict:
 
 @app.post("/api/relief")
 def relief(req: ReliefRequest) -> dict:
+    clean_caps = {k: max(0, min(10000, int(v))) for k, v in req.shelter_capacity_overrides.items()}
+    clean_demands = {k: max(0, min(50000, int(v))) for k, v in req.village_demand_overrides.items()}
     plan = solve_allocation(
         closed_road_ids=req.closed_road_ids,
         flooded_road_ids=req.flooded_road_ids,
-        shelter_capacity_overrides=req.shelter_capacity_overrides,
-        village_demand_overrides=req.village_demand_overrides,
+        shelter_capacity_overrides=clean_caps,
+        village_demand_overrides=clean_demands,
         demand_multiplier=req.demand_multiplier,
         prefer_solver=req.prefer_solver,
         risk_weight=req.risk_weight,

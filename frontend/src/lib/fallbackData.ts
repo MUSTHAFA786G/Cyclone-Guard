@@ -1038,6 +1038,8 @@ export function runClientFallbackOptimize(
     }
   }
 
+  const totalTravelCost = Number((weightedTime + riskWeight * weightedRisk).toFixed(1))
+
   return {
     solver_used: 'browser_fallback_greedy',
     ortools_available: false,
@@ -1048,6 +1050,7 @@ export function runClientFallbackOptimize(
     avg_travel_min: totalAssigned > 0 ? Number((weightedTime / totalAssigned).toFixed(1)) : 0,
     max_travel_min: Number(maxTime.toFixed(1)),
     total_person_km: Number(totalPersonKm.toFixed(1)),
+    total_travel_cost: totalTravelCost,
     avg_risk_score: totalAssigned > 0 ? Number((weightedRisk / totalAssigned).toFixed(1)) : 0,
     active_routes: assignments.length,
     unique_roads_used: usedRoads.size,

@@ -54,6 +54,7 @@ class OptimizeRequest(BaseModel):
     closed_road_ids: list[str] = Field(default_factory=list)
     flooded_road_ids: list[str] = Field(default_factory=list)
     shelter_capacity_overrides: dict[str, int] = Field(default_factory=dict)
+    village_demand_overrides: dict[str, int] = Field(default_factory=dict)
     demand_multiplier: float = Field(default=1.0, ge=0.5, le=2.0)
     prefer_solver: Literal["auto", "ortools", "networkx"] = "auto"
     risk_weight: float = Field(default=1.0, ge=0.0, le=3.0)
@@ -152,6 +153,7 @@ def optimize(req: OptimizeRequest) -> dict:
         closed_road_ids=req.closed_road_ids,
         flooded_road_ids=req.flooded_road_ids,
         shelter_capacity_overrides=req.shelter_capacity_overrides,
+        village_demand_overrides=req.village_demand_overrides,
         demand_multiplier=req.demand_multiplier,
         prefer_solver=req.prefer_solver,
         risk_weight=req.risk_weight,
@@ -165,6 +167,7 @@ def relief(req: ReliefRequest) -> dict:
         closed_road_ids=req.closed_road_ids,
         flooded_road_ids=req.flooded_road_ids,
         shelter_capacity_overrides=req.shelter_capacity_overrides,
+        village_demand_overrides=req.village_demand_overrides,
         demand_multiplier=req.demand_multiplier,
         prefer_solver=req.prefer_solver,
         risk_weight=req.risk_weight,

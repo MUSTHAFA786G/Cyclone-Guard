@@ -102,6 +102,7 @@ def solve_allocation(
     closed_road_ids: list[str] | None = None,
     flooded_road_ids: list[str] | None = None,
     shelter_capacity_overrides: dict[str, int] | None = None,
+    village_demand_overrides: dict[str, int] | None = None,
     demand_multiplier: float = 1.0,
     prefer_solver: str = "auto",
     risk_weight: float = 1.0,
@@ -111,12 +112,13 @@ def solve_allocation(
     closed_set = set(closed_road_ids or [])
     flooded_set = set(flooded_road_ids or [])
     cap_overrides = shelter_capacity_overrides or {}
+    dem_overrides = village_demand_overrides or {}
     names = get_node_names()
 
     g = build_road_graph(closed_set, flooded_set, risk_weight=risk_weight)
 
     demands: dict[str, int] = {
-        v["id"]: max(0, int(round(v["evac_target"] * demand_multiplier)))
+        v["id"]: max(0, int(round(dem_overrides.get(v["id"], v["evac_target"]) * demand_multiplier)))
         for v in VILLAGES
     }
     capacities: dict[str, int] = {}
@@ -265,6 +267,23 @@ def solve_allocation(
     total_target = sum(demands.values())
     avg_time = round(weighted_time / total_assigned, 1) if total_assigned > 0 else 0.0
     avg_risk = round(weighted_risk / total_assigned, 1) if total_assigned > 0 else 0.0
+    total_travel_cost = round(weighted_time + risk_weight * weighted_risk, 1)
+
+    # Real nearest-shelter greedy baseline for honest comparison (same graph & capacities)
+    baseline = _solve_nearest_shelter_baseline(demands, capacities, path_info, risk_weight=risk_weight)
+    cost_delta_pct = (
+        round(((baseline["total_travel_cost"] - total_travel_cost) / baseline["total_travel_cost"]) * 100, 1)
+        if baseline["total_travel_cost"] > 0 and baseline["total_assigned"] == total_assigned
+        else 0.0
+    )
+    risk_delta_pct = (
+        round(((baseline["avg_risk_score"] - avg_risk) / baseline["avg_risk_score"]) * 100, 1)
+        if baseline["avg_risk_score"] > 0
+        else 0.0
+    )
+    baseline["cost_savings_pct"] = cost_delta_pct
+    baseline["risk_reduction_pct"] = risk_delta_pct
+
     compute_ms = round((time.perf_counter() - t0) * 1000, 2)
 
     return {
@@ -277,6 +296,7 @@ def solve_allocation(
         "avg_travel_min": avg_time,
         "max_travel_min": round(max_time, 1),
         "total_person_km": round(total_person_km, 1),
+        "total_travel_cost": total_travel_cost,
         "avg_risk_score": avg_risk,
         "active_routes": len(assignments),
         "unique_roads_used": len(unique_roads_used),
@@ -285,8 +305,66 @@ def solve_allocation(
         "assignments": assignments,
         "unserved_villages": unserved_villages,
         "shelter_utilization": shelter_utilization,
+        "baseline_comparison": baseline,
         "warnings": list(dict.fromkeys(warnings)),
         "compute_time_ms": compute_ms,
+    }
+
+
+def _solve_nearest_shelter_baseline(
+    demands: dict[str, int],
+    capacities: dict[str, int],
+    path_info: dict[tuple[str, str], dict[str, Any]],
+    risk_weight: float = 1.0,
+) -> dict[str, Any]:
+    """Simple capacity-constrained nearest-shelter baseline (sorted by raw distance)."""
+    rem_cap = dict(capacities)
+    assigned = 0
+    unassigned = 0
+    weighted_time = 0.0
+    weighted_risk = 0.0
+    max_time = 0.0
+    total_person_km = 0.0
+
+    # Fixed village order (as listed) picks nearest open shelter by raw km, ignoring risk/global optimality
+    for v in VILLAGES:
+        vid = v["id"]
+        need = demands.get(vid, 0)
+        if need <= 0:
+            continue
+        candidates = [
+            (sid, info)
+            for (v_key, sid), info in path_info.items()
+            if v_key == vid and rem_cap.get(sid, 0) > 0
+        ]
+        candidates.sort(key=lambda x: x[1]["distance_km"])
+        for sid, info in candidates:
+            if need <= 0:
+                break
+            take = min(need, rem_cap[sid])
+            if take <= 0:
+                continue
+            rem_cap[sid] -= take
+            need -= take
+            assigned += take
+            weighted_time += take * info["travel_min"]
+            weighted_risk += take * info["risk_score"]
+            total_person_km += take * info["distance_km"]
+            max_time = max(max_time, info["travel_min"])
+        unassigned += need
+
+    total_cost = round(weighted_time + risk_weight * weighted_risk, 1)
+    return {
+        "method": "nearest_shelter_baseline",
+        "total_assigned": assigned,
+        "total_unassigned": unassigned,
+        "avg_travel_min": round(weighted_time / assigned, 1) if assigned > 0 else 0.0,
+        "max_travel_min": round(max_time, 1),
+        "total_person_km": round(total_person_km, 1),
+        "avg_risk_score": round(weighted_risk / assigned, 1) if assigned > 0 else 0.0,
+        "total_travel_cost": total_cost,
+        "cost_savings_pct": 0.0,
+        "risk_reduction_pct": 0.0,
     }
 
 

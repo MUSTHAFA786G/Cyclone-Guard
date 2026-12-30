@@ -32,6 +32,7 @@ export interface OptimizeParams {
   closed_road_ids: string[]
   flooded_road_ids: string[]
   shelter_capacity_overrides?: Record<string, number>
+  village_demand_overrides?: Record<string, number>
   demand_multiplier: number
   prefer_solver: SolverPreference
   risk_weight: number

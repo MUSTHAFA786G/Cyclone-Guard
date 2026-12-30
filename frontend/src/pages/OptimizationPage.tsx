@@ -1,8 +1,9 @@
-import { AlertTriangle, Clock, Cpu, Download, Play, Route, Users, Waves } from 'lucide-react'
+import { AlertTriangle, Clock, Cpu, Download, Play, TrendingDown, Users, Waves } from 'lucide-react'
 import {
   Bar,
   BarChart,
   CartesianGrid,
+  Legend,
   ResponsiveContainer,
   Tooltip,
   XAxis,
@@ -90,7 +91,7 @@ export function OptimizationPage({
               <Download className="h-3.5 w-3.5" /> Export Plan CSV
             </Button>
             <Button size="sm" onClick={onRunNow} disabled={optimizing}>
-              <Play className="h-3.5 w-3.5" /> {optimizing ? 'Solving...' : 'Re-Solve Plan'}
+              <Play className="h-3.5 w-3.5" /> {optimizing ? 'Optimizing...' : 'Optimize Evacuation'}
             </Button>
           </>
         }
@@ -145,36 +146,159 @@ export function OptimizationPage({
       </Card>
 
       {/* Metrics */}
-      <div className="grid grid-cols-2 gap-3 lg:grid-cols-4">
+      <div className="grid grid-cols-2 gap-3 lg:grid-cols-5">
         <StatCard
-          label="Assigned / Target"
-          value={`${formatNumber(plan.total_assigned)}`}
+          label="Assigned Population"
+          value={formatNumber(plan.total_assigned)}
           sub={`of ${formatNumber(plan.total_evac_target)} (${plan.coverage_pct}%)`}
           icon={<Users className="h-4 w-4" />}
           accent="cyan"
         />
         <StatCard
-          label="Avg / Max ETA"
-          value={`${plan.avg_travel_min} min`}
-          sub={`Worst corridor: ${plan.max_travel_min} min`}
-          icon={<Clock className="h-4 w-4" />}
-          accent="emerald"
+          label="Unassigned Population"
+          value={formatNumber(plan.total_unassigned)}
+          sub={plan.total_unassigned > 0 ? 'Capacity or closure limit' : 'All evacuees routed'}
+          icon={<AlertTriangle className="h-4 w-4" />}
+          accent={plan.total_unassigned > 0 ? 'red' : 'emerald'}
         />
         <StatCard
-          label="Total Person-km"
-          value={formatNumber(plan.total_person_km)}
-          sub={`${plan.unique_roads_used} distinct road segments`}
-          icon={<Route className="h-4 w-4" />}
+          label="Total Travel Cost"
+          value={formatNumber(plan.total_travel_cost ?? 0)}
+          sub={`Time + ${riskWeight.toFixed(1)}× risk weighted`}
+          icon={<TrendingDown className="h-4 w-4" />}
           accent="amber"
         />
         <StatCard
-          label="Solver Runtime"
-          value={`${plan.compute_time_ms} ms`}
-          sub={`Avg risk index: ${plan.avg_risk_score}`}
-          icon={<Cpu className="h-4 w-4" />}
-          accent="violet"
+          label="Avg / Max ETA"
+          value={`${plan.avg_travel_min} min`}
+          sub={`Max ${plan.max_travel_min}m · ${formatNumber(plan.total_person_km)} p·km`}
+          icon={<Clock className="h-4 w-4" />}
+          accent="emerald"
         />
+        <div className="col-span-2 lg:col-span-1">
+          <StatCard
+            label="Solver Runtime"
+            value={`${plan.compute_time_ms} ms`}
+            sub={`Avg risk: ${plan.avg_risk_score}`}
+            icon={<Cpu className="h-4 w-4" />}
+            accent="violet"
+          />
+        </div>
       </div>
+
+      {/* Real Optimized vs Nearest-Shelter Baseline Comparison */}
+      {plan.baseline_comparison && (
+        <Card>
+          <CardHeader className="pb-2">
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <div>
+                <CardTitle>Optimized Allocation vs. Nearest-Shelter Baseline</CardTitle>
+                <CardDescription>
+                  Computed on the exact same NetworkX road graph, capacities &amp; closures — no synthetic metrics.
+                </CardDescription>
+              </div>
+              <div className="flex gap-1.5">
+                <Badge variant={plan.baseline_comparison.cost_savings_pct > 0 ? 'success' : 'secondary'}>
+                  Cost delta: {plan.baseline_comparison.cost_savings_pct > 0 ? '-' : ''}
+                  {Math.abs(plan.baseline_comparison.cost_savings_pct)}%
+                </Badge>
+                <Badge variant={plan.baseline_comparison.risk_reduction_pct > 0 ? 'success' : 'secondary'}>
+                  Risk delta: {plan.baseline_comparison.risk_reduction_pct > 0 ? '-' : ''}
+                  {Math.abs(plan.baseline_comparison.risk_reduction_pct)}%
+                </Badge>
+              </div>
+            </div>
+          </CardHeader>
+          <CardContent className="grid grid-cols-1 gap-4 lg:grid-cols-12 items-center">
+            <div className="lg:col-span-6 overflow-x-auto">
+              <table className="w-full text-xs">
+                <thead className="border-b border-slate-800 text-[10px] uppercase tracking-wider text-slate-400">
+                  <tr>
+                    <th className="py-2 text-left">Metric</th>
+                    <th className="py-2 text-right text-sky-300">Optimized</th>
+                    <th className="py-2 text-right text-slate-400">Nearest Baseline</th>
+                  </tr>
+                </thead>
+                <tbody className="divide-y divide-slate-800/70 font-mono">
+                  <tr>
+                    <td className="py-2 font-sans text-slate-300">Assigned / Unassigned</td>
+                    <td className="py-2 text-right text-white">
+                      {formatNumber(plan.total_assigned)} / {formatNumber(plan.total_unassigned)}
+                    </td>
+                    <td className="py-2 text-right text-slate-400">
+                      {formatNumber(plan.baseline_comparison.total_assigned)} / {formatNumber(plan.baseline_comparison.total_unassigned)}
+                    </td>
+                  </tr>
+                  <tr>
+                    <td className="py-2 font-sans text-slate-300">Total Travel Cost</td>
+                    <td className="py-2 text-right text-emerald-300 font-semibold">
+                      {formatNumber(plan.total_travel_cost ?? 0)}
+                    </td>
+                    <td className="py-2 text-right text-slate-400">
+                      {formatNumber(plan.baseline_comparison.total_travel_cost)}
+                    </td>
+                  </tr>
+                  <tr>
+                    <td className="py-2 font-sans text-slate-300">Avg / Max ETA (min)</td>
+                    <td className="py-2 text-right text-white">
+                      {plan.avg_travel_min} / {plan.max_travel_min}
+                    </td>
+                    <td className="py-2 text-right text-slate-400">
+                      {plan.baseline_comparison.avg_travel_min} / {plan.baseline_comparison.max_travel_min}
+                    </td>
+                  </tr>
+                  <tr>
+                    <td className="py-2 font-sans text-slate-300">Total Person-km</td>
+                    <td className="py-2 text-right text-white">{formatNumber(plan.total_person_km)}</td>
+                    <td className="py-2 text-right text-slate-400">
+                      {formatNumber(plan.baseline_comparison.total_person_km)}
+                    </td>
+                  </tr>
+                  <tr>
+                    <td className="py-2 font-sans text-slate-300">Avg Risk Score</td>
+                    <td className="py-2 text-right text-emerald-300">{plan.avg_risk_score}</td>
+                    <td className="py-2 text-right text-slate-400">
+                      {plan.baseline_comparison.avg_risk_score}
+                    </td>
+                  </tr>
+                </tbody>
+              </table>
+            </div>
+            <div className="lg:col-span-6 h-[190px]">
+              <ResponsiveContainer width="100%" height="100%">
+                <BarChart
+                  data={[
+                    {
+                      metric: 'Avg ETA (m)',
+                      Optimized: plan.avg_travel_min,
+                      Baseline: plan.baseline_comparison.avg_travel_min,
+                    },
+                    {
+                      metric: 'Max ETA (m)',
+                      Optimized: plan.max_travel_min,
+                      Baseline: plan.baseline_comparison.max_travel_min,
+                    },
+                    {
+                      metric: 'Avg Risk',
+                      Optimized: plan.avg_risk_score,
+                      Baseline: plan.baseline_comparison.avg_risk_score,
+                    },
+                  ]}
+                  margin={{ top: 4, right: 8, left: -16, bottom: 0 }}
+                >
+                  <CartesianGrid strokeDasharray="3 3" stroke="#1e293b" vertical={false} />
+                  <XAxis dataKey="metric" tick={{ fill: '#94a3b8', fontSize: 10 }} axisLine={false} tickLine={false} />
+                  <YAxis tick={{ fill: '#94a3b8', fontSize: 10 }} axisLine={false} tickLine={false} />
+                  <Tooltip contentStyle={{ background: '#0f172a', border: '1px solid #334155', borderRadius: 8, fontSize: 12, color: '#f1f5f9' }} />
+                  <Legend wrapperStyle={{ fontSize: 11 }} />
+                  <Bar dataKey="Optimized" fill="#0ea5e9" radius={[3, 3, 0, 0]} />
+                  <Bar dataKey="Baseline" fill="#475569" radius={[3, 3, 0, 0]} />
+                </BarChart>
+              </ResponsiveContainer>
+            </div>
+          </CardContent>
+        </Card>
+      )}
 
       {plan.unserved_villages.length > 0 && (
         <div className="rounded-xl border border-red-500/45 bg-red-950/30 p-3.5 text-xs text-red-200">

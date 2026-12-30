@@ -137,6 +137,19 @@ export interface UnservedVillage {
   reason: string
 }
 
+export interface BaselineComparison {
+  method: string
+  total_assigned: number
+  total_unassigned: number
+  avg_travel_min: number
+  max_travel_min: number
+  total_person_km: number
+  avg_risk_score: number
+  total_travel_cost: number
+  cost_savings_pct: number
+  risk_reduction_pct: number
+}
+
 export interface OptimizationPlan {
   solver_used: string
   ortools_available: boolean
@@ -147,6 +160,7 @@ export interface OptimizationPlan {
   avg_travel_min: number
   max_travel_min: number
   total_person_km: number
+  total_travel_cost?: number
   avg_risk_score: number
   active_routes: number
   unique_roads_used: number
@@ -155,6 +169,7 @@ export interface OptimizationPlan {
   assignments: Assignment[]
   unserved_villages: UnservedVillage[]
   shelter_utilization: ShelterUtilization[]
+  baseline_comparison?: BaselineComparison
   warnings: string[]
   compute_time_ms: number
 }

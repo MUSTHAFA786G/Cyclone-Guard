@@ -123,6 +123,7 @@ export function App() {
   const [closedRoadIds, setClosedRoadIds] = useState<string[]>([])
   const [floodedRoadIds, setFloodedRoadIds] = useState<string[]>([])
   const [capacityOverrides, setCapacityOverrides] = useState<Record<string, number>>({})
+  const [villageOverrides, setVillageOverrides] = useState<Record<string, number>>({})
   const [demandMultiplier, setDemandMultiplier] = useState(1.0)
   const [riskWeight, setRiskWeight] = useState(1.0)
   const [solverPref, setSolverPref] = useState<SolverPreference>('auto')
@@ -205,6 +206,7 @@ export function App() {
       closed_road_ids: closedRoadIds,
       flooded_road_ids: floodedRoadIds,
       shelter_capacity_overrides: capacityOverrides,
+      village_demand_overrides: villageOverrides,
       demand_multiplier: demandMultiplier,
       prefer_solver: solverPref,
       risk_weight: riskWeight,
@@ -246,6 +248,7 @@ export function App() {
     closedRoadIds,
     floodedRoadIds,
     capacityOverrides,
+    villageOverrides,
     demandMultiplier,
     solverPref,
     riskWeight,
@@ -316,6 +319,9 @@ export function App() {
       ...prev,
       villages: prev.villages.map((v) => (v.id === id ? { ...v, ...patch } : v)),
     }))
+    if (typeof patch.evac_target === 'number') {
+      setVillageOverrides((prev) => ({ ...prev, [id]: patch.evac_target! }))
+    }
     const name = region.villages.find((v) => v.id === id)?.name ?? id
     pushActivity('village', `Updated village: ${name}`, Object.keys(patch).join(', '))
   }

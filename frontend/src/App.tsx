@@ -47,6 +47,7 @@ import {
   saveSnapshotRun,
 } from '@/lib/supabase'
 import type {
+  ActivityEvent,
   HealthStatus,
   OptimizationPlan,
   QuantumResult,
@@ -156,6 +157,21 @@ export function App() {
     isSupabaseConfigured ? 'supabase' : 'local',
   )
   const [saveToast, setSaveToast] = useState<string | null>(null)
+  const [activityLog, setActivityLog] = useState<ActivityEvent[]>([])
+
+  const pushActivity = useCallback(
+    (type: ActivityEvent['type'], title: string, detail: string) => {
+      const event: ActivityEvent = {
+        id: crypto.randomUUID(),
+        type,
+        title,
+        detail,
+        timestamp: new Date().toISOString(),
+      }
+      setActivityLog((prev) => [event, ...prev].slice(0, 15))
+    },
+    [],
+  )
 
   // Fetch initial backend health, region data, and saved snapshots
   useEffect(() => {
@@ -201,6 +217,11 @@ export function App() {
       setPlan(optRes)
       setRelief(relRes.relief)
       setBackendOnline(true)
+      pushActivity(
+        'optimization',
+        `Solved via ${optRes.solver_used}`,
+        `${formatNumber(optRes.total_assigned)}/${formatNumber(optRes.total_evac_target)} assigned · ${optRes.avg_travel_min}m avg · ${optRes.compute_time_ms}ms`,
+      )
     } catch {
       const fallbackPlan = runClientFallbackOptimize(
         region,
@@ -213,6 +234,11 @@ export function App() {
       setPlan(fallbackPlan)
       setRelief(runClientFallbackRelief(fallbackPlan, durationDays, bufferPct))
       setBackendOnline(false)
+      pushActivity(
+        'optimization',
+        'Solved via browser fallback',
+        `${formatNumber(fallbackPlan.total_assigned)}/${formatNumber(fallbackPlan.total_evac_target)} assigned (backend offline)`,
+      )
     } finally {
       setOptimizing(false)
     }
@@ -226,6 +252,7 @@ export function App() {
     durationDays,
     bufferPct,
     region,
+    pushActivity,
   ])
 
   useEffect(() => {
@@ -244,18 +271,22 @@ export function App() {
   const handleCycleRoadStatus = useCallback(
     (roadId: string) => {
       setActiveScenarioId('custom')
+      const roadName = region.roads.find((r) => r.id === roadId)?.name ?? roadId
       const isClosed = closedRoadIds.includes(roadId)
       const isFlooded = floodedRoadIds.includes(roadId)
       if (isClosed) {
         setClosedRoadIds((prev) => prev.filter((id) => id !== roadId))
+        pushActivity('simulation', `Road reopened: ${roadName}`, 'Segment restored for routing.')
       } else if (isFlooded) {
         setFloodedRoadIds((prev) => prev.filter((id) => id !== roadId))
         setClosedRoadIds((prev) => [...prev, roadId])
+        pushActivity('simulation', `Road closed: ${roadName}`, 'Triggering inland reroute.')
       } else {
         setFloodedRoadIds((prev) => [...prev, roadId])
+        pushActivity('simulation', `Flooding flagged: ${roadName}`, 'Applying 1.85× travel penalty.')
       }
     },
-    [closedRoadIds, floodedRoadIds],
+    [closedRoadIds, floodedRoadIds, region.roads, pushActivity],
   )
 
   const handleApplyScenario = (sc: Scenario) => {
@@ -264,6 +295,11 @@ export function App() {
     setFloodedRoadIds(sc.flooded_road_ids)
     setDemandMultiplier(sc.demand_multiplier)
     setSelectedRouteId(null)
+    pushActivity(
+      'simulation',
+      `Scenario: ${sc.name}`,
+      `${sc.closed_road_ids.length} closed, ${sc.flooded_road_ids.length} flooded, ${sc.demand_multiplier}× demand`,
+    )
   }
 
   const handleResetRoads = () => {
@@ -280,18 +316,25 @@ export function App() {
       ...prev,
       villages: prev.villages.map((v) => (v.id === id ? { ...v, ...patch } : v)),
     }))
+    const name = region.villages.find((v) => v.id === id)?.name ?? id
+    pushActivity('village', `Updated village: ${name}`, Object.keys(patch).join(', '))
   }
 
   const handleAddVillage = (v: Village) => {
     setRegion((prev) => ({ ...prev, villages: [v, ...prev.villages] }))
+    pushActivity('village', `Added zone: ${v.name}`, `Pop ${formatNumber(v.population)} · target ${formatNumber(v.evac_target)}`)
   }
 
   const handleDeleteVillage = (id: string) => {
+    const name = region.villages.find((v) => v.id === id)?.name ?? id
     setRegion((prev) => ({ ...prev, villages: prev.villages.filter((v) => v.id !== id) }))
+    pushActivity('village', `Removed custom zone: ${name}`, 'Deleted from registry.')
   }
 
   const handleUpdateShelterCapacity = (shelterId: string, capacity: number) => {
     setCapacityOverrides((prev) => ({ ...prev, [shelterId]: capacity }))
+    const name = region.shelters.find((s) => s.id === shelterId)?.name ?? shelterId
+    pushActivity('shelter', `Capacity set: ${name}`, `${formatNumber(capacity)} beds`)
   }
 
   const handleToggleAmenity = (
@@ -319,6 +362,11 @@ export function App() {
         layers,
       })
       setQuantumResult(res)
+      pushActivity(
+        'quantum',
+        'Qiskit QAOA run complete',
+        `Best |${res.best_sampled?.bitstring}⟩ vs exact |${res.exact_optimal.bitstring}⟩ (${((res.probability_of_optimal ?? 0) * 100).toFixed(1)}% opt prob)`,
+      )
     } catch (err) {
       setQuantumError(err instanceof Error ? err.message : 'Quantum simulation failed')
     } finally {
@@ -333,6 +381,11 @@ export function App() {
     const res = await saveSnapshotRun(activeScenarioName, demandMultiplier, plan, relief)
     setRunStorage(res.storage)
     setSavedRuns((prev) => [res.record, ...prev].slice(0, 12))
+    pushActivity(
+      'snapshot',
+      `Snapshot saved (${res.storage})`,
+      `${activeScenarioName} · ${formatNumber(plan.total_assigned)} assigned`,
+    )
     setSaveToast(
       res.storage === 'supabase'
         ? 'Snapshot saved to Supabase PostgreSQL'
@@ -500,11 +553,12 @@ export function App() {
             <DashboardPage
               region={region}
               plan={plan}
-              relief={relief}
               closedRoadIds={closedRoadIds}
               floodedRoadIds={floodedRoadIds}
+              capacityOverrides={capacityOverrides}
               selectedRouteId={selectedRouteId}
               activeScenarioName={activeScenarioName}
+              activityLog={activityLog}
               onCycleRoadStatus={handleCycleRoadStatus}
               onSelectRoute={setSelectedRouteId}
               onNavigate={navigate}

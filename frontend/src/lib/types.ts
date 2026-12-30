@@ -276,3 +276,11 @@ export interface SavedRunRecord {
   avg_travel_min: number
   created_at: string
 }
+
+export interface ActivityEvent {
+  id: string
+  type: 'optimization' | 'simulation' | 'shelter' | 'village' | 'quantum' | 'snapshot'
+  title: string
+  detail: string
+  timestamp: string
+}

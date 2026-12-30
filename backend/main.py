@@ -84,12 +84,12 @@ app = FastAPI(
 )
 
 allowed_origins = [
-    o.strip()
-    for o in os.getenv(
-        "ALLOWED_ORIGINS",
-        "http://localhost:5173,http://127.0.0.1:5173,http://localhost:4173",
+    o.strip().rstrip("/")
+    for o in (
+        os.getenv("ALLOWED_ORIGINS")
+        or "http://localhost:5173,http://127.0.0.1:5173,http://localhost:4173"
     ).split(",")
-    if o.strip()
+    if o.strip().rstrip("/")
 ]
 
 app.add_middleware(
@@ -163,6 +163,16 @@ class SaveRunRequest(BaseModel):
     compute_time_ms: float = Field(default=0.0, ge=0.0)
     relief_summary: dict | None = None
     assignments: list[dict] = Field(default_factory=list)
+
+
+@app.get("/")
+def root() -> dict:
+    return {
+        "service": "CycloneGuard API",
+        "status": "ok",
+        "health": "/api/health",
+        "docs": "/docs",
+    }
 
 
 @app.get("/api/health")

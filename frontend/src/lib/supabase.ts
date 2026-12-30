@@ -8,7 +8,7 @@ import type { OptimizationPlan, ReliefReport, SavedRunRecord } from './types'
  */
 const supabaseUrl = import.meta.env.VITE_SUPABASE_URL as string | undefined
 const supabaseAnonKey = import.meta.env.VITE_SUPABASE_ANON_KEY as string | undefined
-const apiBase = (import.meta.env.VITE_API_BASE_URL as string | undefined) ?? ''
+const apiBase = ((import.meta.env.VITE_API_BASE_URL as string | undefined) ?? '').trim().replace(/\/+$/, '')
 
 export const isSupabaseConfigured = Boolean(supabaseUrl && supabaseAnonKey)
 

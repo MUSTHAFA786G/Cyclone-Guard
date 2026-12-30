@@ -122,19 +122,16 @@ export function App() {
   const [activeScenarioId, setActiveScenarioId] = useState('baseline')
   const [closedRoadIds, setClosedRoadIds] = useState<string[]>([])
   const [floodedRoadIds, setFloodedRoadIds] = useState<string[]>([])
+  const [unavailableShelterIds, setUnavailableShelterIds] = useState<string[]>([])
   const [capacityOverrides, setCapacityOverrides] = useState<Record<string, number>>({})
   const [villageOverrides, setVillageOverrides] = useState<Record<string, number>>({})
+  const [previousPlan, setPreviousPlan] = useState<OptimizationPlan | null>(null)
   const [demandMultiplier, setDemandMultiplier] = useState(1.0)
   const [riskWeight, setRiskWeight] = useState(1.0)
   const [solverPref, setSolverPref] = useState<SolverPreference>('auto')
 
   const [durationDays, setDurationDays] = useState(3)
   const [bufferPct, setBufferPct] = useState(15)
-
-  const baselinePlan = useMemo(
-    () => runClientFallbackOptimize(region, [], [], 1.0, 1.0, {}),
-    [region],
-  )
 
   const [plan, setPlan] = useState<OptimizationPlan>(() =>
     runClientFallbackOptimize(FALLBACK_REGION, [], [], 1.0, 1.0),
@@ -293,6 +290,7 @@ export function App() {
   )
 
   const handleApplyScenario = (sc: Scenario) => {
+    setPreviousPlan(plan)
     setActiveScenarioId(sc.id)
     setClosedRoadIds(sc.closed_road_ids)
     setFloodedRoadIds(sc.flooded_road_ids)
@@ -306,12 +304,55 @@ export function App() {
   }
 
   const handleResetRoads = () => {
+    setPreviousPlan(plan)
     setActiveScenarioId('baseline')
     setClosedRoadIds([])
     setFloodedRoadIds([])
+    setUnavailableShelterIds([])
+    setCapacityOverrides({})
+    setVillageOverrides({})
     setDemandMultiplier(1.0)
     setRiskWeight(1.0)
+    setRegion((prev) => ({ ...prev, villages: FALLBACK_REGION.villages }))
     setSelectedRouteId(null)
+    pushActivity('simulation', 'Reset to baseline', 'All roads open, shelter capacities & village risks restored.')
+  }
+
+  const handleRunSimulation = (config: {
+    closedRoadIds: string[]
+    floodedRoadIds: string[]
+    unavailableShelterIds: string[]
+    capacityOverrides: Record<string, number>
+    demandMultiplier: number
+    villageRiskChanges: { id: string; vulnerability: Village['vulnerability']; evac_target: number }[]
+    label: string
+  }) => {
+    setPreviousPlan(plan)
+    setActiveScenarioId('custom')
+    setClosedRoadIds(config.closedRoadIds)
+    setFloodedRoadIds(config.floodedRoadIds)
+    setUnavailableShelterIds(config.unavailableShelterIds)
+    setCapacityOverrides(config.capacityOverrides)
+    setDemandMultiplier(config.demandMultiplier)
+    if (config.villageRiskChanges.length > 0) {
+      const patchMap = new Map(config.villageRiskChanges.map((c) => [c.id, c]))
+      setRegion((prev) => ({
+        ...prev,
+        villages: prev.villages.map((v) => {
+          const p = patchMap.get(v.id)
+          return p ? { ...v, vulnerability: p.vulnerability, evac_target: p.evac_target } : v
+        }),
+      }))
+      setVillageOverrides((prev) => {
+        const next = { ...prev }
+        for (const c of config.villageRiskChanges) {
+          next[c.id] = c.evac_target
+        }
+        return next
+      })
+    }
+    setSelectedRouteId(null)
+    pushActivity('simulation', `Ran ${config.label}`, 'Captured previous plan snapshot for before/after comparison.')
   }
 
   const handleUpdateVillage = (id: string, patch: Partial<Village>) => {
@@ -795,17 +836,20 @@ export function App() {
             <SimulationPage
               region={region}
               plan={plan}
-              baselinePlan={baselinePlan}
+              previousPlan={previousPlan}
               activeScenarioId={activeScenarioId}
               closedRoadIds={closedRoadIds}
               floodedRoadIds={floodedRoadIds}
+              unavailableShelterIds={unavailableShelterIds}
+              capacityOverrides={capacityOverrides}
               selectedRouteId={selectedRouteId}
               demandMultiplier={demandMultiplier}
+              optimizing={optimizing}
               onApplyScenario={handleApplyScenario}
               onCycleRoadStatus={handleCycleRoadStatus}
-              onResetRoads={handleResetRoads}
+              onResetAll={handleResetRoads}
               onSelectRoute={setSelectedRouteId}
-              onDemandChange={setDemandMultiplier}
+              onRunSimulation={handleRunSimulation}
             />
           )}
 
